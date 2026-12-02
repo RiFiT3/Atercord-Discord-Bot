@@ -1,16 +1,34 @@
 {
-  "name": "apexion-discord-public",
+  "name": "apexion-discord",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Apexion Discord public single-file Aternos bot (no database, no admin panel)",
+  "description": "Aternos server control for Discord. One process, no database.",
   "main": "bot.js",
   "scripts": {
-    "start": "node bot.js"
+    "start": "node bot.js",
+    "check": "node --check bot.js"
   },
   "engines": {
     "node": ">=20"
   },
+  "keywords": [
+    "discord",
+    "discord-bot",
+    "aternos",
+    "minecraft",
+    "self-hosted"
+  ],
+  "author": "RiFiT3",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RiFiT3/APEXION-Discord-Bot.git"
+  },
+  "bugs": {
+    "url": "https://github.com/RiFiT3/APEXION-Discord-Bot/issues"
+  },
+  "homepage": "https://github.com/RiFiT3/APEXION-Discord-Bot#readme",
   "dependencies": {
     "discord.js": "^14.28.1"
   }

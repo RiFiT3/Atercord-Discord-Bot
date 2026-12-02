@@ -1,0 +1,17 @@
+{
+  "name": "apexion-discord-public",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Apexion Discord public single-file Aternos bot (no database, no admin panel)",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1"
+  }
+}

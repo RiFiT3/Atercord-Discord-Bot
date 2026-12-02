@@ -1,0 +1,1597 @@
+#!/usr/bin/env node
+/* ============================================================================
+   APEXION DISCORD — PUBLIC SINGLE-FILE EDITION
+   ----------------------------------------------------------------------------
+   A complete Aternos Discord bot in one file.
+
+   STEP 1 — SET YOUR BOT TOKEN
+   Scroll down to the big "EDIT YOUR BOT TOKEN HERE" block and replace
+   PASTE_YOUR_DISCORD_BOT_TOKEN_HERE with your own bot token.
+   You can also set DISCORD_TOKEN in your hosting panel instead.
+
+   STEP 2 — RUN IT
+   npm install
+   npm start
+
+   This public edition:
+   • keeps all user links in memory (no MongoDB, no SQLite, no files);
+   • has no web admin panel and no admin login;
+   • works on Railway, Render, Replit, Pella and other Node.js hosts;
+   • exposes /health on $PORT so free web-service hosts stay happy.
+
+   Aternos note: Aternos protects its pages with Cloudflare. This bot uses
+   curl-impersonate-chrome automatically when the host provides it, and falls
+   back to plain HTTPS otherwise. If Aternos blocks the host IP, run the bot on
+   a VPS or a host that allows that binary.
+   ========================================================================== */
+
+import {
+  Client, GatewayIntentBits, SlashCommandBuilder, EmbedBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder, MessageFlags,
+} from 'discord.js';
+import net from 'node:net';
+import dns from 'node:dns/promises';
+import fs from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
+
+/* ============================================================================
+   EDIT YOUR BOT TOKEN HERE
+   ----------------------------------------------------------------------------
+   Paste the token from https://discord.com/developers/applications
+   (Bot → Reset Token → Copy) between the quotes below.
+
+   Keep this file private if you paste a real token. Anyone with the token can
+   control your bot. The placeholder below is not a real token.
+   ========================================================================== */
+const TOKEN_PLACEHOLDER = 'PASTE_YOUR_DISCORD_BOT_TOKEN_HERE';
+const BOT_TOKEN = (process.env.DISCORD_TOKEN || '').trim() || TOKEN_PLACEHOLDER;
+
+const PRESENCE = process.env.BOT_PRESENCE || 'Aternos servers • /configure';
+const PORT = Number(process.env.PORT) || 3000;
+const EPHEMERAL = MessageFlags.Ephemeral;
+
+const EDITION_FALLBACK = { java: '🟩', bedrock: '🟫' };
+
+// ---------------------------------------------------------------------------
+// Small display helpers
+// ---------------------------------------------------------------------------
+function formatAddress(raw, preferred = '') {
+  const address = String(raw || '').trim();
+  const hint = String(preferred || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
+  if (!hint || address.toLowerCase() !== hint.toLowerCase()) return address;
+  return hint;
+}
+
+const CODE_CHARS = '0123456789abcdefklmnorx';
+const AMP_LEADING = new RegExp(`^(?:&[${CODE_CHARS}])+`, 'i');
+const AMP_WORD = new RegExp(`(\\s)&[${CODE_CHARS}](?=[A-Za-z0-9_])`, 'g');
+const AMP_HEX = /&#x?([0-9a-f]{6})(?![0-9a-f])/gi;
+
+function stripMinecraftFormatting(value) {
+  return String(value ?? '')
+    .replace(/\u00a7([0-9a-fk-orx])/gi, '')
+    .replace(/\u00c2\u00a7([0-9a-fk-orx])/gi, '')
+    .replace(AMP_HEX, '')
+    .replace(AMP_LEADING, '')
+    .replace(AMP_WORD, '$1')
+    .replace(/[\u00a7\u00c2]/g, '');
+}
+
+function formatMotd(value) {
+  return stripMinecraftFormatting(value).replace(/[\t\r]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+}
+
+const STATUS_WORDS = /^(?:online|offline|starting|stopping|restarting|loading|preparing|saving|in queue|queued|unknown|sleeping|crashed|session expired)$/i;
+function cleanVersion(value) {
+  const clean = stripMinecraftFormatting(value).replace(/^[●•\u25cf\u25aa\s]+/, '').trim();
+  if (!clean || STATUS_WORDS.test(clean.replace(/[.\s]+$/, '').trim())) return '';
+  return clean;
+}
+
+function decodeEntities(value) {
+  return String(value || '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+function cleanPlayerName(name) {
+  return formatMotd(name || '').replace(/[^A-Za-z0-9_ ]/g, '').trim().slice(0, 16);
+}
+
+function serverEdition(source = {}) {
+  const text = `${source?.software || ''} ${source?.version || ''} ${source?.softwareName || ''}`.toLowerCase();
+  if (/\bbedrock\b|pocketmine|nukkit|geyser/.test(text)) return 'bedrock';
+  if (Number(source?.port || source?.serverPort || 0) === 19132) return 'bedrock';
+  return 'java';
+}
+
+function editionAddress(address, source = {}) {
+  return `${EDITION_FALLBACK[serverEdition(source)]} \`${address}\``;
+}
+
+function editionEmojiOption(source = {}) {
+  return EDITION_FALLBACK[serverEdition(source)];
+}
+
+// ---------------------------------------------------------------------------
+// Aternos client
+// ---------------------------------------------------------------------------
+class AternosError extends Error {
+  constructor(code, message, retryable = false) {
+    super(message);
+    this.name = 'AternosError';
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+const CHROME_ARGS = [
+  '--ciphers', 'TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384,TLS_CHACHA20_POLY1305_SHA256,ECDHE-ECDSA-AES128-GCM-SHA256,ECDHE-RSA-AES128-GCM-SHA256,ECDHE-ECDSA-AES256-GCM-SHA384,ECDHE-RSA-AES256-GCM-SHA384,ECDHE-ECDSA-CHACHA20-POLY1305,ECDHE-RSA-CHACHA20-POLY1305,ECDHE-ECDSA-AES128-SHA,ECDHE-RSA-AES128-SHA,AES128-GCM-SHA256,AES256-GCM-SHA384,AES128-SHA,AES256-SHA',
+  '-H', 'sec-ch-ua: "Chromium";v="116", "Not)A;Brand";v="24", "Google Chrome";v="116"',
+  '-H', 'sec-ch-ua-mobile: ?0',
+  '-H', 'sec-ch-ua-platform: "Windows"',
+  '-H', 'Upgrade-Insecure-Requests: 1',
+  '-H', 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36',
+  '-H', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+  '-H', 'Sec-Fetch-Site: none',
+  '-H', 'Sec-Fetch-Mode: navigate',
+  '-H', 'Sec-Fetch-User: ?1',
+  '-H', 'Sec-Fetch-Dest: document',
+  '-H', 'Accept-Encoding: gzip, deflate, br',
+  '-H', 'Accept-Language: en-US,en;q=0.9',
+  '--http2', '--http2-no-server-push', '--compressed',
+  '--tlsv1.2', '--alps', '--tls-permute-extensions',
+  '--cert-compression', 'brotli',
+];
+
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36';
+
+let curlBinCache;
+function curlBinary() {
+  if (curlBinCache !== undefined) return curlBinCache;
+  const candidates = [process.env.CURL_IMPERSONATE_BIN, '/usr/local/bin/curl-impersonate-chrome', '/usr/bin/curl-impersonate-chrome', '/opt/curl-impersonate/curl-impersonate-chrome'].filter(Boolean);
+  let found = candidates.find((candidate) => { try { return fs.existsSync(candidate); } catch { return false; } }) || '';
+  if (!found) {
+    const which = spawnSync('which', ['curl-impersonate-chrome'], { encoding: 'utf8' });
+    found = String(which.stdout || '').trim().split('\n')[0] || '';
+  }
+  curlBinCache = found;
+  if (!found) console.warn('[aternos] curl-impersonate-chrome not found; using plain HTTPS. Some Aternos requests may be blocked by Cloudflare.');
+  return found;
+}
+
+let activeCurl = 0;
+const curlWaiters = [];
+function acquireCurlSlot() {
+  if (activeCurl < 3) { activeCurl++; return Promise.resolve(); }
+  return new Promise((resolve) => curlWaiters.push(resolve));
+}
+function releaseCurlSlot() {
+  const next = curlWaiters.shift();
+  if (next) next(); else activeCurl = Math.max(0, activeCurl - 1);
+}
+
+function runCurl(url, cookies, headers = {}, timeoutMs = 9000) {
+  const binary = curlBinary();
+  if (!binary) return Promise.resolve('');
+  const args = [
+    ...CHROME_ARGS,
+    '-4', '-sL', '--connect-timeout', '3', '-m', String(Math.max(2, Math.ceil(timeoutMs / 1000))), url,
+    '-H', `Cookie: ${cookies.join('; ')}`,
+  ];
+  for (const [key, value] of Object.entries(headers)) {
+    if (value !== undefined && value !== null) args.push('-H', `${key}: ${value}`);
+  }
+  return acquireCurlSlot().then(() => new Promise((resolve) => {
+    let settled = false;
+    let output = '';
+    let proc = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        if (proc) {
+          proc.stdout?.removeAllListeners();
+          proc.stderr?.removeAllListeners();
+          proc.removeAllListeners();
+          if (!proc.killed) proc.kill('SIGKILL');
+        }
+      } catch {}
+      releaseCurlSlot();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(output), timeoutMs + 500);
+    try {
+      proc = spawn(binary, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      finish('');
+      return;
+    }
+    proc.stdout?.on('data', (chunk) => {
+      output += chunk.toString('utf8');
+      if (output.length > 2_500_000) finish(output);
+    });
+    proc.on('error', () => finish(output));
+    proc.on('close', () => finish(output));
+  }));
+}
+
+async function runFetch(url, cookies, headers = {}, timeoutMs = 9000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent': USER_AGENT,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Cookie': cookies.join('; '),
+        'Cache-Control': 'no-cache',
+        ...headers,
+      },
+    });
+    return { body: await res.text(), status: res.status, finalUrl: res.url };
+  } catch (err) {
+    return { body: '', status: 0, error: err.name === 'AbortError' ? 'timeout' : err.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function request(url, cookies, headers = {}, timeoutMs = 9000) {
+  if (curlBinary()) {
+    const body = await runCurl(url, cookies, headers, timeoutMs);
+    if (body) return { body, status: 200, finalUrl: url };
+  }
+  return runFetch(url, cookies, headers, timeoutMs);
+}
+
+function normalizeSession(raw) {
+  let text = String(raw || '').trim();
+  const explicit = [...text.matchAll(/ATERNOS_SESSION=([^;\s"']+)/gi)];
+  if (explicit.length) text = explicit[explicit.length - 1][1];
+  text = text.replace(/^ATERNOS_SESSION=/i, '').replace(/;.*$/, '').replace(/^["']|["']$/g, '').trim();
+  if (!text || text.length < 10) throw new AternosError('INVALID_INPUT', 'The ATERNOS_SESSION cookie looks invalid. Copy it again from aternos.org.');
+  return text;
+}
+
+function normalizeServerCookie(raw) {
+  let text = String(raw || '').trim();
+  const explicit = [...text.matchAll(/ATERNOS_SERVER=([^;\s"']+)/gi)];
+  if (explicit.length) text = explicit[explicit.length - 1][1];
+  return text.replace(/^ATERNOS_SERVER=/i, '').replace(/;.*$/, '').replace(/^["']|["']$/g, '').trim();
+}
+
+function canonicalAddress(raw) {
+  let value = String(raw || '').trim().toLowerCase();
+  value = value.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  value = value.replace(/:25565$/, '');
+  if (!value) return '';
+  if (!value.includes('.') && !value.includes(':')) value = `${value}.aternos.me`;
+  return value;
+}
+
+function generateSec() {
+  const random = () => crypto.randomBytes(8).toString('hex').slice(0, 11).padEnd(11, '0');
+  const key = `${random()}00000`;
+  const val = `${random()}00000`;
+  return { sec: `${key}:${val}`, key, val };
+}
+
+function decodeLabel(label) {
+  return stripMinecraftFormatting(label)
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#039;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function mapStatus(lastStatus, html = '') {
+  const raw = lastStatus && typeof lastStatus === 'object' ? lastStatus : null;
+  const statusValue = raw?.status;
+  const code = statusValue === undefined || statusValue === null || statusValue === '' ? NaN : Number(statusValue);
+  const label = decodeLabel(raw?.label || raw?.lang || '');
+  const lower = label.toLowerCase();
+  if (code === 1) return { status: 'online', rawStatus: label || 'Online' };
+  if (code === 2) return { status: 'starting', rawStatus: label || 'Starting ...' };
+  if (code === 3) return { status: 'stopping', rawStatus: label || 'Stopping ...' };
+  if (code === 4) return { status: 'restarting', rawStatus: label || 'Restarting ...' };
+  if (code === 5) return { status: 'saving', rawStatus: label || 'Saving ...' };
+  if (code === 6) return { status: 'loading', rawStatus: label || 'Loading ...' };
+  if (code === 7) return { status: 'crashed', rawStatus: label || 'Crashed' };
+  if (code === 8 || lower.includes('queue') || lower.includes('waiting')) return { status: 'queue', rawStatus: label || 'In Queue' };
+  if (code === 9 || code === 10 || lower.includes('preparing')) return { status: 'preparing', rawStatus: label || 'Preparing ...' };
+  if (!Number.isNaN(code)) return { status: 'offline', rawStatus: label || 'Offline' };
+  if (raw && lower) {
+    if (lower.includes('offline')) return { status: 'offline', rawStatus: label };
+    if (lower.includes('online')) return { status: 'online', rawStatus: label };
+    if (lower.includes('restart')) return { status: 'restarting', rawStatus: label };
+    if (lower.includes('start')) return { status: 'starting', rawStatus: label };
+    if (lower.includes('stop')) return { status: 'stopping', rawStatus: label };
+    if (lower.includes('load')) return { status: 'loading', rawStatus: label };
+  }
+  if (raw) return { status: 'unknown', rawStatus: label || 'Unknown' };
+  if (/status[\s-]online/i.test(html)) return { status: 'online', rawStatus: 'Online' };
+  if (/status[\s-]starting/i.test(html)) return { status: 'starting', rawStatus: 'Starting ...' };
+  if (/status[\s-]queue/i.test(html)) return { status: 'queue', rawStatus: 'In Queue' };
+  if (/status[\s-]offline/i.test(html)) return { status: 'offline', rawStatus: 'Offline' };
+  return { status: 'unknown', rawStatus: label || 'Unknown' };
+}
+
+function extractBalancedObject(text, startIndex) {
+  let depth = 0, inString = false, quote = '', escaped = false;
+  for (let i = startIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) inString = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inString = true; quote = ch; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) return text.slice(startIndex, i + 1); }
+  }
+  return '';
+}
+
+function extractLastStatus(html) {
+  if (!html) return null;
+  for (const marker of ['var lastStatus', 'lastStatus =', 'window.lastStatus', 'const lastStatus', 'let lastStatus']) {
+    const idx = html.indexOf(marker);
+    if (idx === -1) continue;
+    const brace = html.indexOf('{', idx);
+    if (brace === -1) continue;
+    const raw = extractBalancedObject(html, brace);
+    if (!raw) continue;
+    try { return JSON.parse(raw); } catch {
+      const fields = {};
+      for (const key of ['status', 'players', 'slots', 'port', 'countdown']) {
+        const m = raw.match(new RegExp(`["']?${key}["']?\\s*:\\s*(-?\\d+)`, 'i'));
+        if (m) fields[key] = Number(m[1]);
+      }
+      for (const key of ['label', 'ip', 'name', 'software', 'version', 'motd', 'dynip', 'id']) {
+        const m = raw.match(new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']*)["']`, 'i'));
+        if (m) fields[key] = m[1];
+      }
+      if (Object.keys(fields).length) return fields;
+    }
+  }
+  return null;
+}
+
+function extractAjaxToken(html) {
+  if (!html) return '';
+  const patterns = [
+    /AJAX_TOKEN\s*=\s*['"]([a-zA-Z0-9]{8,64})['"]/,
+    /headertoken\s*=\s*['"]([a-zA-Z0-9]{8,64})['"]/,
+    /\?\s*['"]([a-zA-Z0-9]{12,36})['"]\s*:/,
+  ];
+  for (const pattern of patterns) {
+    const match = html.match(pattern);
+    if (match) return match[1];
+  }
+  const ternary = html.match(/\?\s*([^:]{1,160}):/);
+  if (ternary) {
+    const parts = [...ternary[1].matchAll(/['"]([a-zA-Z0-9]+)['"]/g)].map((m) => m[1]);
+    if (parts.length) {
+      if (ternary[1].includes('.reverse()')) parts.reverse();
+      const token = parts.join('');
+      if (token.length >= 12 && token.length <= 36) return token;
+    }
+  }
+  return '';
+}
+
+function isLoginPage(html) {
+  if (!html) return false;
+  if (html.includes('var lastStatus') || html.includes('class="servercard')) return false;
+  return /<title>[^<]*Login or Sign up/i.test(html) || html.includes('class="login-wrapper') || html.includes('id="login"') || html.includes('action="/go/"');
+}
+
+function isChallenge(html) {
+  return Boolean(html) && (html.includes('Just a moment...') || html.includes('cf-browser-verification') || html.includes('_cf_chl_opt') || html.includes('Error 1015') || html.includes('Too Many Requests'));
+}
+
+function parseServerCards(html) {
+  const servers = [];
+  const anchor = /<a\b[^>]*class="[^"]*\bservercard\b[^"]*"[^>]*>/gi;
+  let match;
+  while ((match = anchor.exec(html)) !== null) {
+    const attributes = match[0];
+    const bodyStart = anchor.lastIndex;
+    const closeAt = html.indexOf('</a>', bodyStart);
+    const body = html.slice(bodyStart, closeAt === -1 ? Math.min(html.length, bodyStart + 6000) : closeAt);
+    const id = (attributes.match(/\bdata-id="([a-zA-Z0-9_-]+)"/i) || attributes.match(/href="\/servers\/([a-zA-Z0-9_-]+)\//i) || [])[1] || '';
+    const permission = (attributes.match(/\bdata-permission="([a-zA-Z0-9_-]+)"/i) || [])[1] || '';
+    const title = decodeEntities((attributes.match(/\btitle="([^"]*)"/i) || [])[1] || '');
+    const nameBlock = body.match(/class="[^"]*server-name[^"]*"[^>]*>([\s\S]*?)<\/(?:div|span|h\d)>/i);
+    const rawName = title || decodeLabel(nameBlock ? nameBlock[1] : '');
+    if (!rawName && !id) continue;
+    const serverAddress = rawName ? canonicalAddress(rawName) : '';
+    if (!serverAddress) continue;
+    if (servers.some((s) => s.serverAddress === serverAddress || (id && s.serverCookie === id))) continue;
+    const sw = body.match(/class="[^"]*server-software-name[^"]*"[^>]*>([\s\S]*?)<\/(?:div|span)>/i);
+    const ver = body.match(/class="[^"]*server-software-version[^"]*"[^>]*>([\s\S]*?)<\/(?:div|span)>/i);
+    const softwareLabel = sw ? decodeLabel(sw[1]) : '';
+    const split = softwareLabel.match(/^([A-Za-z][A-Za-z0-9 +._-]*?)\s+(\d[\d.\w() -]*)$/);
+    const software = split ? split[1].trim() : softwareLabel;
+    const version = cleanVersion(ver ? decodeLabel(ver[1]) : (split ? split[2].trim() : ''));
+    const portMatch = body.match(/\.aternos\.me:(\d{4,5})\b/i) || attributes.match(/\.aternos\.me:(\d{4,5})\b/i) || body.match(/id="port"[^>]*>\s*(\d{4,5})/i);
+    const badge = body.match(/statusplayerbadge[^"]*"[^>]*>\s*(\d+)\s*\/\s*(\d+)/i);
+    const status = mapStatus(null, attributes + body);
+    servers.push({
+      id,
+      serverCookie: id,
+      accessCookie: permission,
+      name: serverAddress,
+      serverAddress,
+      displayAddress: formatAddress(serverAddress, rawName.includes('.') ? rawName : `${rawName}.aternos.me`),
+      software,
+      version,
+      port: portMatch ? portMatch[1] : '',
+      status: status.status,
+      rawStatus: status.rawStatus,
+      playersOnline: badge ? Number(badge[1]) : 0,
+      maxPlayers: badge ? Number(badge[2]) : 20,
+    });
+  }
+  return servers;
+}
+
+function pageToState(html, lastStatus) {
+  if (!lastStatus || typeof lastStatus !== 'object') {
+    throw new AternosError('PARSE_ERROR', 'Aternos returned an unreadable server page. Try again in a moment.', true);
+  }
+  const mapped = mapStatus(lastStatus, html);
+  const port = Number(lastStatus.port) || 25565;
+  return {
+    status: mapped.status,
+    rawStatus: mapped.rawStatus,
+    playersOnline: Number(lastStatus.players) || 0,
+    maxPlayers: Number(lastStatus.slots) || 20,
+    software: decodeLabel(lastStatus.software || ''),
+    version: decodeLabel(lastStatus.version || ''),
+    motd: formatMotd(decodeLabel(lastStatus.motd || '')),
+    serverIp: lastStatus.ip || '',
+    serverPort: port,
+    dynip: lastStatus.dynip || '',
+    countdown: Number.isFinite(Number(lastStatus.countdown)) ? Number(lastStatus.countdown) : null,
+    serverId: lastStatus.id || '',
+    name: lastStatus.name || '',
+    raw: lastStatus,
+  };
+}
+
+class AternosClient {
+  constructor() {
+    this.tokenCache = new Map();
+    this.locks = new Map();
+  }
+
+  async withLock(key, fn) {
+    const previous = this.locks.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const next = previous.then(() => gate);
+    this.locks.set(key, next);
+    await previous;
+    try { return await fn(); }
+    finally {
+      release();
+      if (this.locks.get(key) === next) this.locks.delete(key);
+    }
+  }
+
+  cookiesFor(creds, sec) {
+    const cookies = [`ATERNOS_SESSION=${normalizeSession(creds.sessionCookie)}`];
+    const server = normalizeServerCookie(creds.serverCookie);
+    if (server) cookies.push(`ATERNOS_SERVER=${server}`);
+    if (sec) cookies.push(`ATERNOS_SEC_${sec.key}=${sec.val}`);
+    return cookies;
+  }
+
+  async fetchPage(creds) {
+    const sec = generateSec();
+    const url = `https://aternos.org/server/?_=${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const res = await request(url, this.cookiesFor(creds, sec), {
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      'Pragma': 'no-cache',
+      'Referer': 'https://aternos.org/servers/',
+    }, 9000);
+    const html = res.body || '';
+    if (isLoginPage(html)) throw new AternosError('INVALID_SESSION', 'Aternos session expired or invalid. Please re-link with a fresh ATERNOS_SESSION cookie.');
+    if (isChallenge(html)) throw new AternosError('RATE_LIMITED', 'Aternos is rate-limiting requests. Wait a minute and try again.', true);
+    if (!html) throw new AternosError('EMPTY_RESPONSE', 'Aternos did not respond. This host may be blocked by Cloudflare; try again or use a host with curl-impersonate-chrome.', true);
+    const lastStatus = extractLastStatus(html);
+    if (!lastStatus) throw new AternosError('PARSE_ERROR', 'Could not read the server page. The session may be invalid.', true);
+    const state = pageToState(html, lastStatus);
+    const token = extractAjaxToken(html);
+    return { html, state, token, finalUrl: res.finalUrl || url };
+  }
+
+  async getState(creds) {
+    const page = await this.fetchPage(creds);
+    if (page.token) {
+      const key = `${normalizeSession(creds.sessionCookie).slice(0, 12)}:${normalizeServerCookie(creds.serverCookie)}`;
+      this.tokenCache.set(key, { token: page.token, at: Date.now() });
+    }
+    return { ...page.state, token: page.token };
+  }
+
+  async discoverServers(rawSession) {
+    const session = normalizeSession(rawSession);
+    const sec = generateSec();
+    const cookies = [`ATERNOS_SESSION=${session}`, `ATERNOS_SEC_${sec.key}=${sec.val}`];
+    const url = `https://aternos.org/servers/?_=${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const res = await request(url, cookies, { 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache' }, 10000);
+    const html = res.body || '';
+    if (isLoginPage(html)) throw new AternosError('INVALID_SESSION', 'This ATERNOS_SESSION cookie is invalid or expired. Log in to aternos.org and copy a fresh one.');
+    if (isChallenge(html)) throw new AternosError('RATE_LIMITED', 'Aternos is rate limiting this IP. Wait a minute and try again.', true);
+    if (!html) throw new AternosError('EMPTY_RESPONSE', 'Aternos did not respond while listing servers. This host may be blocked by Cloudflare.', true);
+    const servers = parseServerCards(html);
+    if (servers.length === 0) {
+      const lastStatus = extractLastStatus(html);
+      if (lastStatus) {
+        const state = pageToState(html, lastStatus);
+        const addr = canonicalAddress(lastStatus.ip || (lastStatus.name ? `${lastStatus.name}.aternos.me` : ''));
+        if (addr) {
+          return [{
+            id: lastStatus.id || '',
+            serverCookie: lastStatus.id || '',
+            name: addr,
+            serverAddress: addr,
+            displayAddress: formatAddress(addr, lastStatus.name || lastStatus.ip || ''),
+            software: state.software,
+            version: state.version,
+            port: String(state.serverPort || ''),
+            status: state.status,
+            rawStatus: state.rawStatus,
+            playersOnline: state.playersOnline,
+            maxPlayers: state.maxPlayers,
+            dynip: state.dynip,
+          }];
+        }
+      }
+    }
+    if (servers.length === 0) {
+      const addr = html.match(/([a-zA-Z0-9_-]{2,48})\.aternos\.me/i);
+      const idMatch = html.match(/data-id="([a-zA-Z0-9_-]+)"/i);
+      if (addr) {
+        servers.push({
+          id: idMatch ? idMatch[1] : '',
+          serverCookie: idMatch ? idMatch[1] : '',
+          name: `${addr[1].toLowerCase()}.aternos.me`,
+          serverAddress: `${addr[1].toLowerCase()}.aternos.me`,
+          status: 'unknown', rawStatus: 'Unknown',
+        });
+      }
+    }
+    return servers;
+  }
+
+  async getToken(creds) {
+    const key = `${normalizeSession(creds.sessionCookie).slice(0, 12)}:${normalizeServerCookie(creds.serverCookie)}`;
+    const cached = this.tokenCache.get(key);
+    if (cached && Date.now() - cached.at < 120_000) return cached.token;
+    const page = await this.fetchPage(creds);
+    if (page.token) this.tokenCache.set(key, { token: page.token, at: Date.now() });
+    return page.token || '';
+  }
+
+  buildActionUrl(action, sec, token, serverCookie, extra = '') {
+    const params = new URLSearchParams();
+    if (action === 'start') {
+      for (const [key, value] of Object.entries({ confirmed: 'true', watchedAd: 'true', dismissUpdate: 'true', acceptEula: 'true', 'accept-eula': 'true', headstart: 'false', 'access-credits': 'false' })) params.set(key, value);
+    } else if (action === 'restart') {
+      for (const [key, value] of Object.entries({ headstart: 'false', 'access-credits': 'false', acceptEula: 'true', 'accept-eula': 'true' })) params.set(key, value);
+    }
+    params.set('SEC', sec.sec);
+    params.set('TOKEN', token);
+    params.set('headertoken', token);
+    if (serverCookie) params.set('SERVER', serverCookie);
+    if (extra) for (const [key, value] of Object.entries(extra)) params.set(key, String(value));
+    return `https://aternos.org/ajax/server/${action}?${params.toString()}`;
+  }
+
+  classifyResponse(raw) {
+    let data = null;
+    try { data = JSON.parse(raw); } catch {}
+    if (!data) {
+      if (!raw) return { kind: 'fail', message: 'Aternos returned an empty response.' };
+      if (isLoginPage(raw)) return { kind: 'fail', code: 'INVALID_SESSION', message: 'Aternos session expired. Re-link your cookie.' };
+      if (isChallenge(raw)) return { kind: 'fail', code: 'RATE_LIMITED', message: 'Aternos is rate-limiting this host. Try again later.' };
+      return { kind: 'fail', message: 'Aternos returned an unexpected response.' };
+    }
+    if (data.success === true) return { kind: 'ok', data };
+    const status = String(data?.data?.status || data?.status || data?.error || data?.message || '').toLowerCase();
+    const message = data?.data?.message || data?.message || data?.error || status || 'Aternos rejected the action.';
+    if (status === 'already' || status === 'prepared' || status.includes('inline') || status.includes('already') || status.includes('prepared')) return { kind: 'ok', data, message };
+    if (status.includes('update') || status.includes('version')) return { kind: 'update', data, message };
+    if (status.includes('eula')) return { kind: 'eula', data, message };
+    if (['ad', 'ads', 'adblock', 'video', 'confirm', 'wait', 'waiting', 'queue_confirm', 'reward', 'popup', 'advertisement'].includes(status) || /\b(ad|confirm|wait|queue|reward|popup|video)\b/.test(status)) return { kind: 'confirm', data, message };
+    return { kind: 'fail', data, message };
+  }
+
+  async rawAction(creds, action, extra = {}) {
+    const token = await this.getToken(creds);
+    if (!token) throw new AternosError('NO_TOKEN', 'Could not read the Aternos authorization token. Re-link the server.');
+    const sec = generateSec();
+    const serverCookie = normalizeServerCookie(creds.serverCookie);
+    const url = this.buildActionUrl(action, sec, token, serverCookie, extra);
+    const raw = await request(url, this.cookiesFor(creds, sec), {
+      'X-Requested-With': 'XMLHttpRequest',
+      'Accept': 'application/json, text/javascript, */*; q=0.01',
+      'Referer': 'https://aternos.org/server/',
+      'headertoken': token,
+      'X-Headertoken': token,
+    }, 9000);
+    return { raw: raw.body || '', token, sec, status: raw.status };
+  }
+
+  async runAction(creds, action) {
+    return this.withLock(`action:${normalizeSession(creds.sessionCookie)}`, async () => {
+      const before = await this.fetchPage(creds).catch(() => null);
+      let note = '';
+      if (before) {
+        const status = before.state.status;
+        if (action === 'start' && status === 'online') return { success: true, message: 'already-online', state: before.state };
+        if (action === 'start' && ['starting', 'loading', 'preparing', 'queue'].includes(status)) return { success: true, message: 'already-starting', state: before.state };
+        if (action === 'stop' && (status === 'offline' || status === 'crashed')) return { success: true, message: 'already-offline', state: before.state };
+        if (['starting', 'loading', 'preparing', 'queue'].includes(status)) note = 'starting';
+      }
+      let result = await this.rawAction(creds, action);
+      let parsed = this.classifyResponse(result.raw);
+      let rounds = 0;
+      while (parsed.kind !== 'ok' && parsed.kind !== 'fail' && rounds < 3) {
+        rounds++;
+        const extra = { confirmed: 'true', watchedAd: 'true', acceptEula: 'true', 'accept-eula': 'true' };
+        if (parsed.kind === 'confirm') {
+          await this.rawAction(creds, 'confirm', extra).catch(() => null);
+          result = await this.rawAction(creds, action, { dismissUpdate: 'true' });
+          parsed = this.classifyResponse(result.raw);
+        } else if (parsed.kind === 'eula') {
+          await request('https://aternos.org/ajax/eula?accept=true&eula=true', this.cookiesFor(creds, generateSec()), { 'X-Requested-With': 'XMLHttpRequest', 'Referer': 'https://aternos.org/server/' }, 7000).catch(() => null);
+          await request('https://aternos.org/ajax/server/eula?accept=true&eula=true', this.cookiesFor(creds, generateSec()), { 'X-Requested-With': 'XMLHttpRequest', 'Referer': 'https://aternos.org/server/' }, 7000).catch(() => null);
+          result = await this.rawAction(creds, action, { acceptEula: 'true', 'accept-eula': 'true' });
+          parsed = this.classifyResponse(result.raw);
+        } else if (parsed.kind === 'update') {
+          result = await this.rawAction(creds, action, { dismissUpdate: 'true', update: 'false', ignoreUpdate: 'true' });
+          parsed = this.classifyResponse(result.raw);
+        } else break;
+      }
+      if (parsed.kind === 'ok') return { success: true, message: parsed.message || '', note, state: before?.state };
+      return { success: false, message: parsed.message || 'Aternos rejected the command.', code: parsed.code };
+    });
+  }
+
+  start(creds) { return this.runAction(creds, 'start'); }
+  stop(creds) { return this.runAction(creds, 'stop'); }
+  async restart(creds) {
+    const direct = await this.runAction(creds, 'restart');
+    if (direct.success) return direct;
+    const stopped = await this.runAction(creds, 'stop').catch(() => null);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const started = await this.runAction(creds, 'start').catch(() => null);
+    if (started?.success) return { success: true, message: '' };
+    return { success: false, message: direct.message || stopped?.message || 'Restart failed.' };
+  }
+}
+
+const aternos = new AternosClient();
+
+// ---------------------------------------------------------------------------
+// Minecraft status ping
+// ---------------------------------------------------------------------------
+function writeVarInt(value) {
+  const bytes = [];
+  let v = value >>> 0;
+  do {
+    let temp = v & 0x7f;
+    v >>>= 7;
+    if (v !== 0) temp |= 0x80;
+    bytes.push(temp);
+  } while (v !== 0);
+  return Buffer.from(bytes);
+}
+
+function readVarInt(buffer, offset = 0) {
+  let value = 0, position = 0, current = 0;
+  while (true) {
+    if (offset + position >= buffer.length) return null;
+    current = buffer[offset + position];
+    value |= (current & 0x7f) << (7 * position);
+    position++;
+    if (position > 5) return null;
+    if ((current & 0x80) === 0) break;
+  }
+  return { value, size: position };
+}
+
+function flattenMotd(description) {
+  if (description === undefined || description === null) return '';
+  if (typeof description === 'string') return description;
+  if (typeof description === 'number') return String(description);
+  if (Array.isArray(description)) return description.map(flattenMotd).join('');
+  if (typeof description === 'object') {
+    let text = typeof description.text === 'string' ? description.text : '';
+    if (!text && typeof description.translate === 'string') text = description.translate;
+    if (Array.isArray(description.with)) text += description.with.map(flattenMotd).join('');
+    if (Array.isArray(description.extra)) text += description.extra.map(flattenMotd).join('');
+    return text;
+  }
+  return String(description);
+}
+
+function cleanMotd(value) {
+  if (value && typeof value === 'object') return cleanMotd(flattenMotd(value));
+  return stripMinecraftFormatting(value).replace(/\s+/g, ' ').trim();
+}
+
+function isAternosOfflineIndicator(versionName, motd, protocolVersion) {
+  const version = String(versionName || '').toLowerCase();
+  const text = cleanMotd(motd).toLowerCase();
+  const marked = version.includes('aternos') || version.includes('offline') || text.includes('aternos') || text.includes('craft.link/ram') || text.includes('powered by aternos');
+  if (marked && (text.includes('this server is offline') || text.includes('server is offline') || text.includes('server offline') || text.includes('online soon') || text.includes('start the server'))) return true;
+  if (version.includes('aternos') && !text) return true;
+  if (protocolVersion === -1 && version.includes('aternos')) return true;
+  return false;
+}
+
+function splitHostPort(address, fallbackPort = 25565) {
+  let host = String(address || '').trim();
+  let port = fallbackPort;
+  if (!host) return { host: '', port };
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    if (end !== -1) {
+      if (host.slice(end + 1).startsWith(':')) port = Number(host.slice(end + 2)) || port;
+      return { host: host.slice(1, end), port };
+    }
+  }
+  const lastColon = host.lastIndexOf(':');
+  if (lastColon > -1 && host.indexOf(':') === lastColon) {
+    const maybePort = Number(host.slice(lastColon + 1));
+    if (Number.isFinite(maybePort) && maybePort > 0) { port = maybePort; host = host.slice(0, lastColon); }
+  }
+  return { host, port };
+}
+
+async function resolveTarget(address, fallbackPort) {
+  const { host, port } = splitHostPort(address, fallbackPort);
+  if (!host) return null;
+  const explicitPort = /:\d+$/.test(String(address)) || String(address).startsWith('[');
+  if (!explicitPort) {
+    try {
+      const records = await Promise.race([
+        dns.resolveSrv(`_minecraft._tcp.${host}`),
+        new Promise((resolve) => setTimeout(() => resolve([]), 1200)),
+      ]);
+      if (Array.isArray(records) && records.length) {
+        const best = records.sort((a, b) => a.priority - b.priority)[0];
+        return { host: best.name, port: best.port };
+      }
+    } catch {}
+  }
+  return { host, port };
+}
+
+function pingJava(host, port, timeoutMs) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let settled = false;
+    let buffer = Buffer.alloc(0);
+    let handshakeSent = false;
+    const socket = new net.Socket();
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try { socket.destroy(); } catch {}
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ online: false, error: 'timeout' }), timeoutMs);
+    socket.setTimeout(timeoutMs);
+    socket.once('timeout', () => { clearTimeout(timer); finish({ online: false, error: 'timeout' }); });
+    socket.once('error', (err) => { clearTimeout(timer); finish({ online: false, error: err.code || err.message }); });
+    socket.once('close', () => { clearTimeout(timer); finish({ online: false, error: 'closed' }); });
+    socket.on('connect', () => {
+      const hostBuf = Buffer.from(host, 'utf8');
+      const portBuf = Buffer.alloc(2);
+      portBuf.writeUInt16BE(port);
+      const payload = Buffer.concat([writeVarInt(0), writeVarInt(763), writeVarInt(hostBuf.length), hostBuf, portBuf, writeVarInt(1)]);
+      socket.write(Buffer.concat([writeVarInt(payload.length), payload]));
+      socket.write(Buffer.from([0x01, 0x00]));
+      handshakeSent = true;
+    });
+    socket.on('data', (chunk) => {
+      if (!handshakeSent) return;
+      buffer = Buffer.concat([buffer, chunk]);
+      const lengthInfo = readVarInt(buffer, 0);
+      if (!lengthInfo || buffer.length < lengthInfo.size + lengthInfo.value) return;
+      const packet = buffer.subarray(lengthInfo.size, lengthInfo.size + lengthInfo.value);
+      const idInfo = readVarInt(packet, 0);
+      if (!idInfo || idInfo.value !== 0) { clearTimeout(timer); finish({ online: false, error: 'unexpected packet' }); return; }
+      const strLenInfo = readVarInt(packet, idInfo.size);
+      if (!strLenInfo) { clearTimeout(timer); finish({ online: false, error: 'bad packet' }); return; }
+      const offset = idInfo.size + strLenInfo.size;
+      let data;
+      try { data = JSON.parse(packet.subarray(offset, offset + strLenInfo.value).toString('utf8')); } catch { data = null; }
+      if (!data) { clearTimeout(timer); finish({ online: false, error: 'bad json' }); return; }
+      const versionName = data.version?.name || '';
+      const motd = cleanMotd(flattenMotd(data.description));
+      const fake = isAternosOfflineIndicator(versionName, motd, data.version?.protocol);
+      clearTimeout(timer);
+      finish({
+        online: true, fake, version: versionName, protocol: data.version?.protocol, motd,
+        players: {
+          online: Number(data.players?.online || 0),
+          max: Number(data.players?.max || 0),
+          list: Array.isArray(data.players?.sample) ? data.players.sample.map((p) => p?.name).filter(Boolean) : [],
+        },
+        latency: Date.now() - started, source: 'tcp',
+      });
+    });
+    try { socket.connect(port, host); } catch (err) { clearTimeout(timer); finish({ online: false, error: err.code || err.message }); }
+  });
+}
+
+async function pingHttp(host, port, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const target = port === 25565 ? host : `${host}:${port}`;
+    const res = await fetch(`https://api.mcstatus.io/v2/status/java/${encodeURIComponent(target)}`, { signal: controller.signal, headers: { accept: 'application/json' } });
+    if (!res.ok) return { online: false, error: `http ${res.status}` };
+    const data = await res.json();
+    if (!data || data.online !== true) return { online: false, error: 'api offline' };
+    const versionName = data.version?.name_clean || data.version?.name || '';
+    const motd = cleanMotd(data.motd?.clean || data.motd?.raw || '');
+    const fake = isAternosOfflineIndicator(versionName, motd, data.version?.protocol);
+    return {
+      online: true, fake, version: versionName, protocol: data.version?.protocol, motd,
+      players: {
+        online: Number(data.players?.online || 0),
+        max: Number(data.players?.max || 0),
+        list: Array.isArray(data.players?.list) ? data.players.list.map((p) => p?.name_clean || p?.name).filter(Boolean) : [],
+      },
+      latency: Number(data.debug?.ping || 0), source: 'mcstatus.io',
+    };
+  } catch (err) {
+    return { online: false, error: err.name === 'AbortError' ? 'timeout' : err.message };
+  } finally { clearTimeout(timer); }
+}
+
+async function pingMinecraftServer(address, options = {}) {
+  const timeoutMs = Number(options.timeoutMs) || 3500;
+  const fallbackPort = Number(options.port) || 25565;
+  const target = await resolveTarget(address, fallbackPort);
+  if (!target?.host) return { online: false, error: 'invalid address', source: 'none' };
+  const tcp = await pingJava(target.host, target.port, timeoutMs);
+  if (tcp.online && !tcp.fake) return { ...tcp, host: target.host, port: target.port };
+  if (tcp.online && tcp.fake) return { online: false, fake: true, version: tcp.version, motd: tcp.motd, players: tcp.players, source: 'tcp', host: target.host, port: target.port, error: 'aternos-offline' };
+  if (options.httpFallback !== false) {
+    const online = await pingHttp(target.host, target.port, Math.max(timeoutMs, 5000));
+    if (online.online && !online.fake) return { ...online, host: target.host, port: target.port };
+    if (online.online && online.fake) return { online: false, fake: true, version: online.version, motd: online.motd, players: online.players, source: 'mcstatus.io', host: target.host, port: target.port, error: online.error || 'aternos-offline' };
+  }
+  return { online: false, error: tcp.error || 'unreachable', source: tcp.source || 'tcp', host: target.host, port: target.port };
+}
+
+// ---------------------------------------------------------------------------
+// In-memory storage (this edition has no database and no files)
+// ---------------------------------------------------------------------------
+const users = new Map();
+const links = new Map();
+const userLinkIds = new Map();
+let linkSequence = 0;
+
+function newLinkId() {
+  linkSequence += 1;
+  return `local-${Date.now().toString(36)}-${linkSequence.toString(36)}`;
+}
+
+function userProfile(interaction) {
+  return {
+    discordId: interaction.user.id,
+    username: interaction.user.username,
+    globalName: interaction.user.globalName || '',
+    discriminator: interaction.user.discriminator || '0',
+    avatar: interaction.user.avatar || '',
+    guildId: interaction.guildId || '',
+  };
+}
+
+function upsertUser(interaction) {
+  const id = interaction.user.id;
+  const existing = users.get(id) || {};
+  const next = { ...existing, ...userProfile(interaction) };
+  users.set(id, next);
+  return next;
+}
+
+function getActiveLink(discordId) {
+  const id = userLinkIds.get(String(discordId));
+  return id ? links.get(id) || null : null;
+}
+
+function getLink(id) {
+  return links.get(String(id)) || null;
+}
+
+function saveLink(user, server, session) {
+  const old = getActiveLink(user.discordId);
+  const sameAddress = old && canonicalAddress(old.serverAddress) === canonicalAddress(server.serverAddress);
+  const link = {
+    id: sameAddress ? old.id : newLinkId(),
+    discordId: user.discordId,
+    guildId: user.guildId || '',
+    serverAddress: server.serverAddress,
+    displayAddress: server.displayAddress || '',
+    serverCookie: server.serverCookie || '',
+    sessionCookie: session,
+    software: server.software || '',
+    version: server.version || '',
+    port: server.port || '',
+    createdAt: Date.now(),
+  };
+  if (old && old.id !== link.id) {
+    links.delete(old.id);
+    statusCache.delete(old.id);
+  }
+  links.set(link.id, link);
+  userLinkIds.set(String(user.discordId), link.id);
+  invalidateStatus(link.id);
+  return { link, replaced: Boolean(old && !sameAddress) };
+}
+
+function removeLink(discordId) {
+  const old = getActiveLink(discordId);
+  if (!old) return false;
+  links.delete(old.id);
+  userLinkIds.delete(String(discordId));
+  invalidateStatus(old.id);
+  return true;
+}
+
+function displayAddress(link) {
+  return formatAddress(link?.serverAddress, link?.displayAddress || '');
+}
+
+function copyAddress(link, status = {}) {
+  const address = displayAddress(link);
+  const port = Number(status?.serverPort) || 25565;
+  return port === 25565 || !address ? address : `${address}:${port}`;
+}
+
+// ---------------------------------------------------------------------------
+// Status cache and status calculation
+// ---------------------------------------------------------------------------
+const statusCache = new Map();
+const statusInflight = new Map();
+const STATUS_TTL = 45_000;
+
+function invalidateStatus(linkId) {
+  if (linkId) statusCache.delete(linkId);
+  else statusCache.clear();
+}
+
+function humanStatus(state, live) {
+  if (!state) return 'Unknown';
+  if (state.status === 'online' && live?.online && live.reachable !== false) return 'Online';
+  if (state.status === 'online' && live && live.online === false) return 'Online (not responding to ping)';
+  if (state.status === 'online') return 'Online';
+  if (state.status === 'starting') return 'Starting ...';
+  if (state.status === 'stopping') return 'Stopping ...';
+  if (state.status === 'saving') return 'Saving ...';
+  if (state.status === 'restarting') return 'Restarting ...';
+  if (state.status === 'loading') return 'Loading ...';
+  if (state.status === 'preparing') return 'Preparing ...';
+  if (state.status === 'queue') return 'In Queue';
+  if (state.status === 'crashed') return 'Crashed';
+  if (state.status === 'offline') return 'Offline';
+  return 'Unknown';
+}
+
+async function computeStatus(link) {
+  const initialPort = Number(link.port) || 25565;
+  const creds = { sessionCookie: link.sessionCookie, serverCookie: link.serverCookie, serverAddress: link.serverAddress };
+  let aternosState = null;
+  let aternosError = null;
+  const pingPromise = pingMinecraftServer(link.serverAddress, { port: initialPort, timeoutMs: 3000 }).catch((err) => ({ online: false, error: err.message, source: 'none' }));
+  try {
+    const lockKey = crypto.createHash('sha256').update(String(link.sessionCookie)).digest('hex').slice(0, 20);
+    aternosState = await aternos.withLock(`page:${lockKey}`, () => aternos.getState(creds));
+  } catch (err) {
+    aternosError = err;
+  }
+  let live = await pingPromise;
+  const discoveredPort = Number(aternosState?.serverPort) || 0;
+  if (!(live?.online && !live?.fake)) {
+    const candidates = [];
+    const seen = new Set([`${String(link.serverAddress).toLowerCase()}|${initialPort}`]);
+    const add = (address, port) => {
+      const addr = String(address || '').trim();
+      if (!addr) return;
+      const key = `${addr.toLowerCase()}|${Number(port) || 25565}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push({ address: addr, port: Number(port) || 25565 });
+    };
+    if (discoveredPort && discoveredPort !== initialPort) add(link.serverAddress, discoveredPort);
+    if (aternosState?.dynip) add(aternosState.dynip, discoveredPort || initialPort);
+    if (aternosState?.serverIp && canonicalAddress(aternosState.serverIp) !== canonicalAddress(link.serverAddress)) add(aternosState.serverIp, discoveredPort || initialPort);
+    for (const candidate of candidates) {
+      const result = await pingMinecraftServer(candidate.address, { port: candidate.port, timeoutMs: 2500, httpFallback: false }).catch((err) => ({ online: false, error: err.message }));
+      if (result?.online && !result.fake) { live = result; break; }
+      if (result?.online && result.fake && !live?.fake) live = result;
+    }
+  }
+
+  if (aternosState) {
+    if (discoveredPort && String(discoveredPort) !== String(link.port || '')) link.port = String(discoveredPort);
+    if (aternosState.software) link.software = aternosState.software;
+    const nextVersion = cleanVersion(aternosState.version);
+    if (nextVersion) link.version = nextVersion;
+    if (aternosState.name && !link.displayAddress) {
+      const hint = String(aternosState.name).includes('.') ? aternosState.name : `${aternosState.name}.aternos.me`;
+      const display = formatAddress(link.serverAddress, hint);
+      if (display.toLowerCase() === String(link.serverAddress).toLowerCase()) link.displayAddress = display;
+    }
+  }
+
+  const liveOnline = Boolean(live?.online) && !live?.fake;
+  const aternosStatus = aternosState?.status || 'unknown';
+  const aternosOnline = aternosStatus === 'online';
+  let status = aternosStatus;
+  let online = aternosOnline || liveOnline;
+  if (liveOnline) status = 'online';
+  if (!online) {
+    if (aternosStatus === 'unknown' && aternosError) status = 'unknown';
+    if (aternosStatus === 'offline' && live && live.online === false) status = 'offline';
+  }
+  if (aternosStatus === 'crashed') status = 'crashed';
+  const playersOnline = online ? Math.max(Number(live?.players?.online) || 0, Number(aternosState?.playersOnline) || 0) : 0;
+  const maxPlayers = Number(live?.players?.max) || Number(aternosState?.maxPlayers) || 20;
+  const list = new Set();
+  if (online) {
+    for (const name of live?.players?.list || []) if (name) list.add(name);
+    for (const name of aternosState?.playerList || []) if (name) list.add(name);
+  }
+
+  const result = {
+    status,
+    online,
+    reachable: Boolean(liveOnline),
+    rawStatus: stripMinecraftFormatting(aternosState?.rawStatus) || (online ? 'Online' : aternosStatus === 'unknown' ? 'Unknown' : aternosError?.code === 'INVALID_SESSION' ? 'Session expired' : 'Offline'),
+    label: stripMinecraftFormatting(online ? 'Online' : humanStatus({ status }, live)),
+    players: { online: playersOnline, max: maxPlayers, list: [...list] },
+    serverPort: Number(aternosState?.serverPort) || Number(link.port) || 25565,
+    serverIp: aternosState?.serverIp || link.serverAddress,
+    dynip: aternosState?.dynip || '',
+    software: stripMinecraftFormatting(aternosState?.software) || stripMinecraftFormatting(link.software) || '',
+    version: cleanVersion(live?.version) || cleanVersion(aternosState?.version) || cleanVersion(link.version) || '',
+    motd: formatMotd(live?.motd || aternosState?.motd || ''),
+    countdown: aternosState?.countdown ?? null,
+    checkedAt: Date.now(),
+    latency: live?.latency || 0,
+    pingSource: live?.source || 'none',
+    error: aternosError ? aternosError.message : (live?.error && !online ? live.error : ''),
+    errorCode: aternosError?.code || '',
+  };
+  if (aternosError?.code === 'INVALID_SESSION') {
+    result.status = 'invalid_session';
+    result.sessionValid = false;
+    return result;
+  }
+  result.sessionValid = true;
+  return result;
+}
+
+async function getLinkStatus(link, { force = false } = {}) {
+  const cached = statusCache.get(link.id);
+  if (!force && cached && Date.now() - cached.at < STATUS_TTL) return cached.value;
+  if (statusInflight.has(link.id)) return statusInflight.get(link.id);
+  const promise = computeStatus(link)
+    .catch((err) => ({ status: 'unknown', online: false, reachable: false, label: 'Unknown', players: { online: 0, max: 0, list: [] }, checkedAt: Date.now(), error: err.message, errorCode: err.code || '' }))
+    .then((value) => {
+      statusCache.set(link.id, { at: Date.now(), value });
+      statusInflight.delete(link.id);
+      return value;
+    });
+  statusInflight.set(link.id, promise);
+  try { return await promise; }
+  finally { if (statusInflight.get(link.id) === promise) statusInflight.delete(link.id); }
+}
+
+// ---------------------------------------------------------------------------
+// Embeds
+// ---------------------------------------------------------------------------
+function statusColor(status) {
+  if (status === 'online') return 0x10b981;
+  if (['starting', 'loading', 'preparing', 'queue', 'restarting'].includes(status)) return 0xf59e0b;
+  if (['stopping', 'saving'].includes(status)) return 0xf97316;
+  return 0xef4444;
+}
+
+function statusLabel(status, raw) {
+  if (status === 'online') return '🟢 Online';
+  if (status === 'starting') return '🟡 Starting ...';
+  if (status === 'loading') return '🟡 Loading ...';
+  if (status === 'preparing') return '🟡 Preparing ...';
+  if (status === 'queue') return '⏳ In Queue';
+  if (status === 'restarting') return '🔄 Restarting ...';
+  if (status === 'stopping') return '🟠 Stopping ...';
+  if (status === 'saving') return '🟠 Saving ...';
+  if (status === 'crashed') return '💥 Crashed';
+  if (status === 'invalid_session') return '🔑 Session Expired';
+  if (status === 'unknown') return '❔ Unknown';
+  return `🔴 ${raw || 'Offline'}`;
+}
+
+function statusEmbed(link, status) {
+  const address = displayAddress(link);
+  const embed = new EmbedBuilder()
+    .setColor(statusColor(status.status))
+    .setTitle(`🎮 ${address}`)
+    .setDescription(
+      status.online
+        ? `🟢 Online${status.reachable === false ? ' · Aternos connected, game ping blocked' : ''}`
+        : status.status === 'invalid_session'
+          ? '🔑 The saved Aternos session expired. Run `/configure` with a fresh cookie.'
+          : status.status === 'unknown'
+            ? '❔ Status could not be verified right now. This is **not** a confirmed offline state.'
+            : `🔴 ${statusLabel(status.status, status.rawStatus).replace(/^[^\s]+\s/, '')}`
+    )
+    .addFields(
+      { name: 'Players', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true },
+      { name: 'Address', value: editionAddress(copyAddress(link, status), { ...link, ...status }), inline: true },
+    );
+  if (status.software || status.version) embed.addFields({ name: 'Software', value: `${status.software || 'Java'} ${status.version || ''}`.trim(), inline: true });
+  if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
+  if (status.online && status.players?.list?.length) {
+    embed.addFields({ name: `Online players (${status.players.list.length})`, value: status.players.list.map((p) => `• ${cleanPlayerName(p) || p}`).join('\n').slice(0, 1000) });
+  }
+  if (status.motd) embed.addFields({ name: 'MOTD', value: status.motd.slice(0, 1000) });
+  embed.setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` });
+  return embed.setTimestamp();
+}
+
+function actionMessage(link, action, { ok = false, note = '' } = {}) {
+  if (!ok) return { title: 'Command failed', text: 'could not complete that request.' };
+  if (note === 'already-online') return { title: 'Already online', text: 'already online.' };
+  if (note === 'already-starting') return { title: 'Already starting', text: 'already starting.' };
+  if (note === 'already-offline') return { title: 'Already offline', text: 'already offline.' };
+  if (action === 'start') return { title: 'Starting', text: 'starting. Use `/status` to check.' };
+  if (action === 'stop') return { title: 'Stopping', text: 'stopping. Use `/status` to check.' };
+  return { title: 'Restarting', text: 'restarting. Use `/status` to check.' };
+}
+
+function actionEmoji(action) {
+  if (action === 'start') return '🟢';
+  if (action === 'stop') return '🔴';
+  return '🔄';
+}
+
+function errorEmbed(message) {
+  return new EmbedBuilder().setColor(0xef4444).setTitle('❌ Command Failed').setDescription(String(message).slice(0, 1800));
+}
+
+function friendlyError(err) {
+  if (err instanceof AternosError) {
+    if (err.code === 'INVALID_SESSION') return 'Your Aternos session expired. Run `/configure` again with a fresh `ATERNOS_SESSION` cookie.';
+    if (err.code === 'RATE_LIMITED') return 'Aternos is rate limiting this host right now. Please try again in a minute, or use a host that allows `curl-impersonate-chrome`.';
+    if (err.code === 'NO_TOKEN') return 'Aternos did not provide an authorization token. Re-link your server with `/configure`.';
+    return err.message;
+  }
+  return err?.message || 'Unexpected error.';
+}
+
+// ---------------------------------------------------------------------------
+// Player skin heads
+// ---------------------------------------------------------------------------
+const headCache = new Map();
+const HEAD_TTL = 6 * 60 * 60_000;
+
+async function resolveHeadUrl(name) {
+  const key = String(name || '').toLowerCase();
+  if (!key) return '';
+  const cached = headCache.get(key);
+  if (cached && Date.now() - cached.at < HEAD_TTL) return cached.url;
+  if (cached?.promise) return cached.promise;
+  const promise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(`https://mc-heads.net/avatar/${encodeURIComponent(name)}/64`, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) return '';
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('image')) return '';
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.length < 200) return '';
+      return `data:${contentType.split(';')[0]};base64,${buffer.toString('base64')}`;
+    } catch { return ''; }
+  })();
+  headCache.set(key, { at: 0, url: '', promise });
+  const url = await promise;
+  headCache.set(key, { at: Date.now(), url });
+  return url;
+}
+
+async function playerLines(names) {
+  const unique = [...new Set(names.map((n) => String(n || '').trim()).filter(Boolean))].slice(0, 10);
+  const urls = await Promise.all(unique.map((name) => resolveHeadUrl(name)));
+  return unique.map((name, index) => (urls[index] ? `![${name}](${urls[index]}) ${name}` : `• ${name}`));
+}
+
+async function withPlayerHeads(embed, status) {
+  if (!status.online) return embed;
+  const names = [...new Set((status.players?.list || []).map((n) => cleanPlayerName(n)).filter(Boolean))];
+  if (!names.length) return embed;
+  const lines = await playerLines(names);
+  const fields = embed.data.fields || [];
+  const index = fields.findIndex((field) => String(field.name).startsWith('Online players'));
+  if (index === -1) embed.addFields({ name: `Online players (${names.length})`, value: lines.join('\n').slice(0, 1000) });
+  else embed.spliceFields(index, 1, { name: `Online players (${names.length})`, value: lines.join('\n').slice(0, 1000) });
+  return embed;
+}
+
+// ---------------------------------------------------------------------------
+// Slash commands
+// ---------------------------------------------------------------------------
+const commands = [
+  new SlashCommandBuilder()
+    .setName('configure')
+    .setDescription('Link your Aternos server using your ATERNOS_SESSION cookie')
+    .addStringOption((o) => o.setName('session').setDescription('The ATERNOS_SESSION cookie value from aternos.org').setRequired(true).setMaxLength(1000)),
+  new SlashCommandBuilder().setName('start').setDescription('Start your linked Aternos server'),
+  new SlashCommandBuilder().setName('stop').setDescription('Stop your linked Aternos server'),
+  new SlashCommandBuilder().setName('restart').setDescription('Restart your linked Aternos server'),
+  new SlashCommandBuilder().setName('status').setDescription('Show the real status of your linked server'),
+  new SlashCommandBuilder().setName('players').setDescription('Show players currently on your server'),
+  new SlashCommandBuilder().setName('unlink').setDescription('Remove your linked server and stored session'),
+  new SlashCommandBuilder().setName('help').setDescription('Show Apexion Discord commands and setup help'),
+].map((command) => command.toJSON());
+
+const PENDING_TTL = 10 * 60_000;
+
+class BotManager {
+  constructor() {
+    this.client = null;
+    this.pending = new Map();
+    this.actionLocks = new Map();
+  }
+
+  async start() {
+    const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+    this.client = client;
+    this.attachHandlers(client);
+    await client.login(BOT_TOKEN);
+  }
+
+  attachHandlers(client) {
+    client.once('clientReady', async () => {
+      console.log(`[bot] Connected as ${client.user.tag} (${client.guilds.cache.size} guilds)`);
+      try {
+        client.user.setPresence({ activities: [{ name: PRESENCE, type: 3 }], status: 'online' });
+      } catch {}
+      try {
+        await client.application.commands.set(commands);
+        console.log(`[bot] Registered ${commands.length} global slash commands.`);
+      } catch (err) {
+        console.error('[bot] command registration failed:', err.message);
+      }
+      const invite = `https://discord.com/api/oauth2/authorize?client_id=${client.application.id}&permissions=2147568640&scope=bot%20applications.commands`;
+      console.log(`[bot] Invite: ${invite}`);
+    });
+
+    client.on('interactionCreate', (interaction) => {
+      this.handleInteraction(interaction).catch((err) => console.error('[bot] interaction error:', err));
+    });
+    client.on('error', (err) => console.error('[bot] client error:', err.message));
+    client.on('shardError', (err) => console.warn('[bot] shard error:', err.message));
+    client.on('shardDisconnect', (event) => console.warn(`[bot] shard disconnected (${event?.code}); Discord.js will reconnect.`));
+    client.on('shardResume', () => console.log('[bot] gateway session resumed.'));
+  }
+
+  async handleInteraction(interaction) {
+    if (interaction.isChatInputCommand()) return this.handleCommand(interaction);
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('srv:')) return this.handleSelect(interaction);
+    if (interaction.isButton() && interaction.customId.startsWith('copyaddr:')) return this.handleCopyAddress(interaction);
+  }
+
+  async defer(interaction) {
+    try {
+      if (!interaction.deferred && !interaction.replied) await interaction.deferReply({ flags: EPHEMERAL });
+      return true;
+    } catch (err) {
+      console.warn('[bot] deferReply failed:', err.code || err.message);
+      return false;
+    }
+  }
+
+  async reply(interaction, payload) {
+    try {
+      if (interaction.deferred || interaction.replied) await interaction.editReply(payload);
+      else await interaction.reply({ ...payload, flags: EPHEMERAL });
+    } catch (err) {
+      if (![10062, 40060].includes(err?.code)) {
+        try { await interaction.followUp({ ...payload, flags: EPHEMERAL }); } catch {}
+      }
+    }
+  }
+
+  async handleCommand(interaction) {
+    if (!(await this.defer(interaction))) return;
+    try {
+      const user = upsertUser(interaction);
+      switch (interaction.commandName) {
+        case 'configure': return await this.cmdConfigure(interaction, user);
+        case 'start': return await this.cmdAction(interaction, 'start');
+        case 'stop': return await this.cmdAction(interaction, 'stop');
+        case 'restart': return await this.cmdAction(interaction, 'restart');
+        case 'status': return await this.cmdStatus(interaction);
+        case 'players': return await this.cmdPlayers(interaction);
+        case 'unlink': return await this.cmdUnlink(interaction);
+        case 'help': return await this.cmdHelp(interaction);
+        default: return this.reply(interaction, { embeds: [errorEmbed('Unknown command.')] });
+      }
+    } catch (err) {
+      console.error(`[bot] /${interaction.commandName} failed:`, err);
+      return this.reply(interaction, { embeds: [errorEmbed(friendlyError(err))] });
+    }
+  }
+
+  async cmdConfigure(interaction, user) {
+    const rawSession = interaction.options.getString('session', true);
+    let session;
+    try { session = normalizeSession(rawSession); }
+    catch (err) { return this.reply(interaction, { embeds: [errorEmbed(err.message)] }); }
+    let servers;
+    try { servers = await aternos.discoverServers(session); }
+    catch (err) { return this.reply(interaction, { embeds: [errorEmbed(`That Aternos session could not be verified: ${friendlyError(err)}`)] }); }
+    if (!servers.length) return this.reply(interaction, { embeds: [errorEmbed('No servers were found on that Aternos account. Make sure the cookie is fresh and the account owns a server.')] });
+
+    if (servers.length === 1) return this.linkServer(interaction, user, servers[0], session);
+
+    const pendingId = crypto.randomBytes(9).toString('base64url');
+    this.pending.set(pendingId, { userId: interaction.user.id, servers, session, expires: Date.now() + PENDING_TTL });
+    setTimeout(() => this.pending.delete(pendingId), PENDING_TTL).unref?.();
+    const listed = servers.slice(0, 25).map((s) => editionAddress(formatAddress(s.serverAddress, s.displayAddress), s)).join('\n');
+    const menu = new StringSelectMenuBuilder()
+      .setCustomId(`srv:${pendingId}`)
+      .setPlaceholder('Select the Aternos server to link')
+      .addOptions(servers.slice(0, 25).map((s) => new StringSelectMenuOptionBuilder()
+        .setLabel(formatAddress(s.serverAddress, s.displayAddress).slice(0, 100))
+        .setDescription(`${s.software || 'Minecraft'} ${s.version || ''}`.replace(/\s+/g, ' ').trim().slice(0, 96) || 'Aternos server')
+        .setEmoji(editionEmojiOption(s))
+        .setValue(s.serverCookie || s.serverAddress)));
+    return this.reply(interaction, {
+      embeds: [new EmbedBuilder().setColor(0xf59e0b).setTitle('Select your server')
+        .setDescription(`Found **${servers.length}** servers on this Aternos account. Choose one below.\n\n${listed}`.slice(0, 4000))],
+      components: [new ActionRowBuilder().addComponents(menu)],
+    });
+  }
+
+  async linkServer(interaction, user, server, session) {
+    if (!server.serverCookie) return this.reply(interaction, { embeds: [errorEmbed('Aternos did not expose a server ID for this server. Try again from a fresh cookie.')] });
+    const { link, replaced } = saveLink(user, server, session);
+    const embed = new EmbedBuilder()
+      .setColor(0x10b981)
+      .setTitle('✅ Server Linked')
+      .setDescription(`${editionAddress(formatAddress(server.serverAddress, server.displayAddress), server)} is now linked to your Discord account.${replaced ? ' Your previous server link was replaced.' : ''}`)
+      .addFields(
+        { name: 'Software', value: `${server.software || 'Minecraft'} ${server.version || ''}`.trim(), inline: true },
+        { name: 'Address', value: editionAddress(formatAddress(link.serverAddress, link.displayAddress), server), inline: true },
+        { name: 'Commands', value: '`/start` `/stop` `/restart` `/status` `/players`', inline: false },
+      );
+    return this.reply(interaction, { embeds: [embed], components: [] });
+  }
+
+  async disablePicker(interaction) {
+    try { await interaction.editReply({ components: [] }); }
+    catch (err) { if (![10062, 40060].includes(err?.code)) console.warn('[bot] picker cleanup failed:', err.code || err.message); }
+  }
+
+  async handleSelect(interaction) {
+    const pendingId = interaction.customId.slice(4);
+    const pending = this.pending.get(pendingId);
+    try { if (!interaction.deferred && !interaction.replied) await interaction.deferUpdate(); }
+    catch (err) { console.warn('[bot] deferUpdate failed:', err.code || err.message); return; }
+    if (!pending || pending.expires < Date.now()) return this.reply(interaction, { embeds: [errorEmbed('This selection expired. Run `/configure` again.')] });
+    if (pending.userId !== interaction.user.id) return this.reply(interaction, { embeds: [errorEmbed('This menu belongs to another user.')] });
+    this.pending.delete(pendingId);
+    await this.disablePicker(interaction);
+    const server = pending.servers.find((s) => (s.serverCookie || s.serverAddress) === interaction.values[0]);
+    if (!server) return this.reply(interaction, { embeds: [errorEmbed('That server is no longer available. Run `/configure` again.')] });
+    const user = upsertUser(interaction);
+    try { await this.linkServer(interaction, user, server, pending.session); }
+    catch (err) { await this.reply(interaction, { embeds: [errorEmbed(friendlyError(err))] }); }
+  }
+
+  async requireLink(interaction) {
+    const link = getActiveLink(interaction.user.id);
+    if (!link) {
+      await this.reply(interaction, {
+        embeds: [new EmbedBuilder().setColor(0xf59e0b).setTitle('No Server Linked')
+          .setDescription('Run `/configure session:<your ATERNOS_SESSION cookie>` first.\n\nOpen https://aternos.org/servers/ → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.')],
+      });
+      return null;
+    }
+    return link;
+  }
+
+  locked(link) {
+    const lockedAt = this.actionLocks.get(link.id);
+    return lockedAt && Date.now() - lockedAt < 12_000;
+  }
+
+  async cmdAction(interaction, action) {
+    const link = await this.requireLink(interaction);
+    if (!link) return;
+    if (this.locked(link)) return this.reply(interaction, { embeds: [errorEmbed(`Another action is already running for **${displayAddress(link)}**. Wait a few seconds.`)] });
+    this.actionLocks.set(link.id, Date.now());
+    try {
+      const creds = { sessionCookie: link.sessionCookie, serverCookie: link.serverCookie, serverAddress: link.serverAddress };
+      const result = action === 'start' ? await aternos.start(creds) : action === 'stop' ? await aternos.stop(creds) : await aternos.restart(creds);
+      invalidateStatus(link.id);
+      if (!result.success) return this.reply(interaction, { embeds: [errorEmbed(result.message)] });
+      const message = actionMessage(link, action, { ok: true, note: result.message });
+      const colors = { start: 0x10b981, stop: 0xf97316, restart: 0xf59e0b };
+      const embed = new EmbedBuilder()
+        .setColor(colors[action])
+        .setTitle(`${actionEmoji(action)} ${message.title}`)
+        .setDescription(`${editionAddress(displayAddress(link), link)} is ${message.text}`)
+        .addFields({ name: 'Address', value: editionAddress(copyAddress(link), link), inline: true })
+        .setFooter({ text: 'Use /status to follow progress.' })
+        .setTimestamp();
+      return this.reply(interaction, { embeds: [embed] });
+    } finally {
+      setTimeout(() => this.actionLocks.delete(link.id), 14_000).unref?.();
+    }
+  }
+
+  async cmdStatus(interaction) {
+    const link = await this.requireLink(interaction);
+    if (!link) return;
+    const status = await getLinkStatus(link);
+    const embed = await withPlayerHeads(statusEmbed(link, status), status);
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
+    );
+    return this.reply(interaction, { embeds: [embed], components: [row] });
+  }
+
+  async handleCopyAddress(interaction) {
+    const id = interaction.customId.slice('copyaddr:'.length);
+    const link = getLink(id);
+    if (!link || String(link.discordId) !== String(interaction.user.id)) {
+      return interaction.reply({ content: 'That server is not linked to your account.', flags: EPHEMERAL });
+    }
+    return interaction.reply({ content: `Server address:\n\`\`\`\n${copyAddress(link)}\n\`\`\``, flags: EPHEMERAL });
+  }
+
+  async cmdPlayers(interaction) {
+    const link = await this.requireLink(interaction);
+    if (!link) return;
+    const status = await getLinkStatus(link);
+    if (!status.online) {
+      const unknown = status.status === 'unknown';
+      return this.reply(interaction, { embeds: [new EmbedBuilder()
+        .setColor(unknown ? 0xf59e0b : 0xef4444)
+        .setTitle(unknown ? 'Status Unknown' : 'Server Offline')
+        .setDescription(unknown
+          ? `${editionAddress(displayAddress(link), { ...link, ...status })} could not be verified right now. This is **not** a confirmed offline state; try again shortly.`
+          : `${editionAddress(displayAddress(link), { ...link, ...status })} is not online right now (${status.rawStatus || status.label}).`)] });
+    }
+    const list = status.players?.list || [];
+    const embed = new EmbedBuilder()
+      .setColor(0x10b981)
+      .setTitle(`👥 Players on ${displayAddress(link)}`)
+      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? list.map((name) => `• **${name}**`).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
+      .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
+      .setTimestamp();
+    return this.reply(interaction, { embeds: [embed] });
+  }
+
+  async cmdUnlink(interaction) {
+    if (!getActiveLink(interaction.user.id)) return this.reply(interaction, { embeds: [errorEmbed('You do not have a linked server.')] });
+    removeLink(interaction.user.id);
+    return this.reply(interaction, { embeds: [new EmbedBuilder().setColor(0x10b981).setTitle('Unlinked').setDescription('Your server link and stored Aternos session have been deleted from this bot.')] });
+  }
+
+  async cmdHelp(interaction) {
+    const embed = new EmbedBuilder()
+      .setColor(0x6366f1)
+      .setTitle('Apexion Discord — Help')
+      .setDescription('Control an Aternos Minecraft server from Discord.')
+      .addFields(
+        { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/unlink` `/help`' },
+        { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
+        { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. The chosen server replaces the previous link.' },
+        { name: 'Memory-only edition', value: 'This public bot has no database. Links and cookies are kept in RAM and disappear when the bot restarts; run `/configure` again after a restart.' },
+        { name: 'Hosting note', value: 'Aternos can block datacenter IPs. If `/configure` says Aternos is rate limiting, use a VPS or a host that allows `curl-impersonate-chrome`.' },
+      )
+      .setTimestamp();
+    return this.reply(interaction, { embeds: [embed] });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tiny web server for free hosts that require an open port / health check
+// ---------------------------------------------------------------------------
+function startHealthServer() {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/health' || req.url === '/healthz') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, bot: 'apexion-discord-public', uptime: process.uptime() }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Apexion Discord public bot is running.\n');
+  });
+  server.on('error', (err) => {
+    console.warn(`[health] could not listen on port ${PORT}: ${err.code || err.message}`);
+  });
+  server.listen(PORT, '0.0.0.0', () => console.log(`[health] listening on 0.0.0.0:${PORT}`));
+  return server;
+}
+
+async function main() {
+  console.log('\n============================================================');
+  console.log('  APEXION DISCORD — PUBLIC EDITION');
+  console.log('  Aternos server control from Discord');
+  console.log('============================================================\n');
+
+  if (!BOT_TOKEN || BOT_TOKEN === TOKEN_PLACEHOLDER) {
+    console.error('No Discord bot token configured.');
+    console.error('Open bot.js and edit the big EDIT YOUR BOT TOKEN HERE block,');
+    console.error("or set DISCORD_TOKEN in your hosting panel's environment variables.");
+    console.error('Then start the bot again.');
+    process.exitCode = 1;
+    return;
+  }
+
+  startHealthServer();
+  const bot = new BotManager();
+  const shutdown = async (signal) => {
+    console.log(`\n[bot] ${signal} received; shutting down.`);
+    try { bot.client?.destroy(); } catch {}
+    process.exit(0);
+  };
+  process.once('SIGINT', () => { shutdown('SIGINT'); });
+  process.once('SIGTERM', () => { shutdown('SIGTERM'); });
+  process.on('unhandledRejection', (err) => console.error('[bot] unhandled rejection:', err?.message || err));
+  process.on('uncaughtException', (err) => console.error('[bot] uncaught exception:', err?.message || err));
+
+  try {
+    await bot.start();
+  } catch (err) {
+    console.error('[bot] failed to start:', err.message);
+    try { bot.client?.destroy(); } catch {}
+    process.exitCode = 1;
+  }
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) main();
+
+export {
+  AternosError, aternos, canonicalAddress, cleanMotd, cleanPlayerName, cleanVersion,
+  copyAddress, displayAddress, editionAddress, extractLastStatus, formatAddress,
+  formatMotd, getLinkStatus, mapStatus, normalizeServerCookie, normalizeSession,
+  parseServerCards, pingMinecraftServer, serverEdition, statusEmbed, stripMinecraftFormatting,
+};

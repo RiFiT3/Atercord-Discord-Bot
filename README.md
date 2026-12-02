@@ -2,7 +2,6 @@
 
 A Discord bot for an Aternos Minecraft server. Start it, stop it, restart it, and check who is online without keeping the Aternos panel open in another tab.
 
-One Node process. One dependency. State lives in memory.
 
 ## read this first
 

@@ -1,38 +1,39 @@
 # Apexion Discord
 
-A Discord bot for running an Aternos Minecraft server without opening the Aternos panel every time.
+A Discord bot for an Aternos Minecraft server. Start it, stop it, restart it, and check who is online without keeping the Aternos panel open in another tab.
 
-This is the public build: one bot file, one dependency, in-memory state, and no web dashboard. There is no database to provision and no build step.
+One Node process. One dependency. State lives in memory.
+
+## read this first
+
+This is unofficial automation. Aternos can rate-limit, suspend, or ban your account or server for using it. Use an account you can afford to lose.
+
+No warranty. If your server gets nuked, your account gets banned, or your world disappears, that is on you. Do not come crying to the issue tracker — I cannot get your account back.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `/configure` | Links an Aternos server using your `ATERNOS_SESSION` cookie |
+| `/configure` | Links a server with your `ATERNOS_SESSION` cookie |
 | `/start` | Starts the linked server |
-| `/stop` | Stops the linked server |
-| `/restart` | Restarts the linked server |
-| `/status` | Shows address, software, version, MOTD, and player count |
-| `/players` | Lists the players currently online |
+| `/stop` | Stops it |
+| `/restart` | Restarts it |
+| `/status` | Address, software, version, MOTD, and player count |
+| `/players` | Who is online right now |
 | `/unlink` | Removes the link and the stored cookie |
-| `/help` | Prints the short setup guide in Discord |
+| `/help` | Setup notes inside Discord |
 
-Replies are ephemeral, so the channel does not fill up with bot messages. If an Aternos account has more than one server, `/configure` shows a select menu. Running `/configure` again replaces the existing link instead of creating a second one.
-
-## Requirements
-
-- Node.js 20 or newer
-- A Discord application with a bot token
-- An Aternos account with at least one server
-- Optional: `curl-impersonate-chrome` if your host gets challenged by Cloudflare
+Run `/configure` again to switch servers. Replies are private, so the channel does not turn into bot spam.
 
 ## Setup
 
+You need Node.js 20+, a Discord bot, and an Aternos account with a server.
+
 1. Create an application at https://discord.com/developers/applications and add a bot.
-2. Copy the bot token from **Bot → Reset Token**.
-3. Invite the bot with the `bot` and `applications.commands` scopes. The OAuth2 URL generator in the developer portal will build the link for you.
-4. Put the token in `bot.js` or set `DISCORD_TOKEN` in the environment.
-5. Install and start:
+2. Copy the token from **Bot → Reset Token**.
+3. Invite it with the `bot` and `applications.commands` scopes.
+4. Put the token in `bot.js`, or set `DISCORD_TOKEN` in the environment.
+5. Run:
 
 ```bash
 npm install
@@ -41,67 +42,51 @@ npm start
 
 6. In Discord, run `/configure` with your Aternos cookie.
 
-Global slash commands can take a few minutes to appear the first time. The bot registers them on startup.
+Global commands can take a few minutes to show up the first time.
 
-### Bot token
+### Token
 
-There is a marked block near the top of `bot.js`:
+There is a marked block near the top of `bot.js`. Paste the token there, or leave the placeholder and set `DISCORD_TOKEN`. The environment variable wins.
 
-```js
-const TOKEN_PLACEHOLDER = 'PASTE_YOUR_DISCORD_BOT_TOKEN_HERE';
-const BOT_TOKEN = (process.env.DISCORD_TOKEN || '').trim() || TOKEN_PLACEHOLDER;
-```
+Do not commit the token, paste it in an issue, or send it to strangers.
 
-Paste the token between the quotes, or leave the placeholder alone and set `DISCORD_TOKEN`. The environment variable wins when both are present. Do not commit a real token.
+### Aternos cookie
 
-### Getting the Aternos cookie
-
-1. Sign in at https://aternos.org.
+1. Log in at https://aternos.org.
 2. Open https://aternos.org/servers/.
-3. Open DevTools → **Application** → **Cookies** → `https://aternos.org`.
-4. Copy the value of `ATERNOS_SESSION`.
-5. Run `/configure session:<paste the value>`.
+3. DevTools → **Application** → **Cookies** → `https://aternos.org`.
+4. Copy `ATERNOS_SESSION`.
+5. Run `/configure session:<value>`.
 
-The cookie is as sensitive as your password. It stays in memory and is removed by `/unlink` or a restart.
+The cookie is basically a password. It stays in RAM and disappears with `/unlink` or a restart.
 
-## Configuration
+## Hosting
+
+- **Memory only.** A restart wipes every link and session. Everyone runs `/configure` again. Annoying, but there is nothing to provision.
+- **Cloudflare.** Aternos blocks a lot of datacenter IPs. The bot tries `curl-impersonate-chrome`, then normal `fetch`. If both get challenged, use a VPS or another network. It will say the session could not be verified instead of lying.
+- **One instance per token.** Two copies will reconnect and fight over slash commands.
+- **Health check.** `GET /health` on `$PORT`, for Render, Railway, Replit, and similar hosts. Start command: `npm start`.
+
+## Config
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | none | Bot token. Overrides the value in `bot.js`. |
-| `PORT` | `3000` | Port for the health server. Most hosts set this for you. |
-| `BOT_PRESENCE` | `Aternos servers • /configure` | Custom status text. |
-| `CURL_IMPERSONATE_BIN` | auto-detected | Path to `curl-impersonate-chrome`. |
+| `PORT` | `3000` | Health server port. Most hosts set this. |
+| `BOT_PRESENCE` | `Aternos servers • /configure` | Custom status. |
+| `CURL_IMPERSONATE_BIN` | auto | Path to `curl-impersonate-chrome`. |
 
-The bot exposes `GET /health` on `0.0.0.0:$PORT`. That is enough for Render, Railway, Replit, and similar Node hosts to see the process as alive. If the platform asks for a start command, use `npm start`.
+## When it breaks
 
-## Hosting notes
-
-**State is memory-only.** Links and Aternos sessions are wiped on every restart or redeploy. Users run `/configure` again afterwards. This is intentional; there is no database, volume, or external store.
-
-**Aternos is not a normal API.** The bot reads the same pages the Aternos website uses. If Aternos changes its markup, a selector will need updating. That is the cost of not having an official API.
-
-**Datacenter IPs get blocked.** Aternos puts Cloudflare in front of the panel. The bot tries `curl-impersonate-chrome` first and falls back to Node `fetch`. If both get a challenge page, run it on a VPS or a network that Aternos accepts. The bot will say the session could not be verified instead of pretending it worked.
-
-**One instance per token.** Running two copies with the same bot token will make both reconnect and fight over slash command registration.
-
-## Why one file?
-
-Most free Node hosts are happier with a single process and a single entry point. Keeping the runtime in one file means no bundler, no workspace config, and no import path to fix when the host restarts. It is not a style statement; it is one less thing to break at 2am.
-
-The only runtime dependency is `discord.js`. No transpiler or bundler sits between the source and the process.
-
-## Troubleshooting
-
-- **The bot exits immediately.** The token is missing or invalid. Check the startup log; the bot refuses to run with the placeholder still in place.
-- **Slash commands are missing.** Wait a few minutes, then restart. Make sure the bot was invited with the `applications.commands` scope.
-- **Aternos says the session is invalid.** Copy `ATERNOS_SESSION` again. Cookies expire, and signing out of Aternos invalidates them.
-- **Status says unknown.** Both the Aternos page and the Minecraft ping failed. That is not the same as offline, so the bot avoids calling it offline.
-- **`/players` is empty on Bedrock.** Bedrock does not return player names in the ping response used here.
+- **Exits on startup** — missing or invalid token.
+- **Commands missing** — wait a few minutes; check the `applications.commands` scope.
+- **Session invalid** — copy a fresh `ATERNOS_SESSION`.
+- **Status unknown** — that is not offline. Both checks failed; try again.
+- **Bedrock player list empty** — Bedrock does not return names in the ping.
 
 ## Security
 
-The bot token and the Aternos session cookie are credentials. Keep them out of git, screenshots, and issue reports. The public files contain placeholders only.
+The bot token and Aternos cookie are credentials. Keep them out of git, screenshots, and issue reports. The files in this repo contain placeholders only.
 
 ## License
 

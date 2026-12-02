@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Aternos server control for Discord. One process, no database.",
+  "description": "Discord slash commands for an Aternos Minecraft server.",
   "main": "bot.js",
   "scripts": {
     "start": "node bot.js",

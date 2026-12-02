@@ -89,7 +89,7 @@ The bot exposes `GET /health` on `0.0.0.0:$PORT`. That is enough for Render, Rai
 
 Most free Node hosts are happier with a single process and a single entry point. Keeping the runtime in one file means no bundler, no workspace config, and no import path to fix when the host restarts. It is not a style statement; it is one less thing to break at 2am.
 
-The only runtime dependency is `discord.js`. `package.json` contains the start script and nothing else.
+The only runtime dependency is `discord.js`. No transpiler or bundler sits between the source and the process.
 
 ## Troubleshooting
 

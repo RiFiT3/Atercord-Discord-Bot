@@ -1212,7 +1212,7 @@ const headEmojis = new Map();
 function emojiTokenName(name) {
   // Discord emoji names are 2-32 word characters, so the hash keeps them unique.
   const safe = String(name || '').toLowerCase().replace(/[^\w]/g, '_').slice(0, 16);
-  return `hd4_${createHash('sha1').update(String(name).toLowerCase()).digest('hex').slice(0, 10)}_${safe}`;
+  return `hd5_${createHash('sha1').update(String(name).toLowerCase()).digest('hex').slice(0, 10)}_${safe}`;
 }
 
 function headEmoji(name) {
@@ -1240,7 +1240,7 @@ async function syncHeadEmojisInner(client, names) {
   });
   if (!existing) return { created: 0 };
   for (const emoji of [...existing.values()]) {
-    if (!/^(head_|hd2_|hd3_)/.test(emoji.name)) continue;
+    if (!/^(head_|hd2_|hd3_|hd4_)/.test(emoji.name)) continue;
     try {
       await emoji.delete();
       existing.delete(emoji.id);
@@ -1294,7 +1294,7 @@ export function roundPng(buffer) {
     if (!png || png.width !== png.height || png.width < 8) return null;
     const { width, height, rgba } = png;
     const half = width / 2;
-    const radius = width * 0.24;
+    const radius = width * 0.21;
     const inner = half - radius;
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {

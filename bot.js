@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
+import zlib from 'node:zlib';
 /* ============================================================================
    APEXION DISCORD — PUBLIC SINGLE-FILE EDITION
    ----------------------------------------------------------------------------
@@ -1211,7 +1212,7 @@ const headEmojis = new Map();
 function emojiTokenName(name) {
   // Discord emoji names are 2-32 word characters, so the hash keeps them unique.
   const safe = String(name || '').toLowerCase().replace(/[^\w]/g, '_').slice(0, 16);
-  return `head_${createHash('sha1').update(String(name).toLowerCase()).digest('hex').slice(0, 10)}_${safe}`;
+  return `hd2_${createHash('sha1').update(String(name).toLowerCase()).digest('hex').slice(0, 10)}_${safe}`;
 }
 
 function headEmoji(name) {
@@ -1238,6 +1239,16 @@ async function syncHeadEmojisInner(client, names) {
     return null;
   });
   if (!existing) return { created: 0 };
+  for (const emoji of [...existing.values()]) {
+    if (!emoji.name.startsWith('head_')) continue;
+    try {
+      await emoji.delete();
+      existing.delete(emoji.id);
+    } catch (err) {
+      console.warn(`[bot] could not remove old ${emoji.name} face:`, err?.message || err);
+    }
+  }
+
   const byToken = new Map();
   for (const emoji of existing?.values?.() || []) byToken.set(emoji.name, `<:${emoji.name}:${emoji.id}>`);
   for (const name of [...missing]) {
@@ -1275,6 +1286,126 @@ async function syncHeadEmojisInner(client, names) {
   return { created };
 }
 
+// Discord uploads keep the image's corners, so cut the 32x32 face into a
+// circle with a one-pixel antialiased edge before handing it to Discord.
+export function roundPng(buffer) {
+  try {
+    const png = decodePng(buffer);
+    if (!png || png.width !== png.height || png.width < 8) return null;
+    const { width, height, rgba } = png;
+    const radius = width / 2;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const dx = x + 0.5 - radius;
+        const dy = y + 0.5 - radius;
+        const coverage = Math.max(0, Math.min(1, radius - Math.hypot(dx, dy) + 0.5));
+        const alpha = (y * width + x) * 4 + 3;
+        rgba[alpha] = Math.round(rgba[alpha] * coverage);
+      }
+    }
+    return encodePng(width, height, rgba);
+  } catch {
+    return null;
+  }
+}
+
+export function decodePng(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 57) return null;
+  if (buffer.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return null;
+  let offset = 8;
+  let header = null;
+  const parts = [];
+  while (offset + 12 <= buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString('ascii');
+    const data = buffer.subarray(offset + 8, offset + 8 + length);
+    offset += 12 + length;
+    if (type === 'IHDR') {
+      header = { width: data.readUInt32BE(0), height: data.readUInt32BE(4), depth: data[8], color: data[9], interlace: data[12] };
+    } else if (type === 'IDAT') {
+      parts.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+  }
+  if (!header || header.depth !== 8 || header.interlace !== 0 || ![2, 6].includes(header.color)) return null;
+  const bpp = header.color === 6 ? 4 : 3;
+  const stride = header.width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(parts));
+  if (raw.length < header.height * (stride + 1)) return null;
+  const out = Buffer.alloc(header.width * header.height * 4);
+  const previous = Buffer.alloc(stride);
+  for (let y = 0; y < header.height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    const source = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    const row = Buffer.alloc(stride);
+    for (let i = 0; i < stride; i += 1) {
+      const left = i >= bpp ? row[i - bpp] : 0;
+      const up = previous[i];
+      const upLeft = i >= bpp ? previous[i - bpp] : 0;
+      let predictor = 0;
+      if (filter === 1) predictor = left;
+      else if (filter === 2) predictor = up;
+      else if (filter === 3) predictor = (left + up) >> 1;
+      else if (filter === 4) predictor = paeth(left, up, upLeft);
+      row[i] = (source[i] + predictor) & 255;
+    }
+    for (let x = 0; x < header.width; x += 1) {
+      const target = (y * header.width + x) * 4;
+      out[target] = row[x * bpp];
+      out[target + 1] = row[x * bpp + 1];
+      out[target + 2] = row[x * bpp + 2];
+      out[target + 3] = bpp === 4 ? row[x * bpp + 3] : 255;
+    }
+    row.copy(previous);
+  }
+  return { width: header.width, height: header.height, rgba: out };
+}
+
+function encodePng(width, height, rgba) {
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    raw[y * (stride + 1)] = 0;
+    rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 6;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', header), pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let i = 0; i < 8; i += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 255] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const name = Buffer.from(type, 'ascii');
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length, 0);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([name, data])), 0);
+  return Buffer.concat([length, name, data, crc]);
+}
+
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
 async function downloadHead(name) {
   try {
     const controller = new AbortController();
@@ -1283,7 +1414,7 @@ async function downloadHead(name) {
     clearTimeout(timer);
     if (!res.ok) return null;
     const buffer = Buffer.from(await res.arrayBuffer());
-    return buffer.length > 200 ? buffer : null;
+    return buffer.length > 200 ? (roundPng(buffer) || buffer) : null;
   } catch {
     return null;
   }

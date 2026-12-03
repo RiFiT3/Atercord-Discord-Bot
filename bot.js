@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
 /* ============================================================================
    APEXION DISCORD — PUBLIC SINGLE-FILE EDITION
    ----------------------------------------------------------------------------
@@ -1162,7 +1163,7 @@ function statusEmbed(link, status) {
   if (status.software || status.version) embed.addFields({ name: 'Software', value: `${status.software || 'Java'} ${status.version || ''}`.trim(), inline: true });
   if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
   if (status.online && status.players?.list?.length) {
-    embed.addFields({ name: `Online players (${status.players.list.length})`, value: status.players.list.map((p) => `• ${cleanPlayerName(p) || p}`).join('\n').slice(0, 1000) });
+    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list).join('\n').slice(0, 1000) });
   }
   if (status.motd) embed.addFields({ name: 'MOTD', value: status.motd.slice(0, 1000) });
   embed.setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` });
@@ -1202,21 +1203,83 @@ function friendlyError(err) {
 // ---------------------------------------------------------------------------
 // Player skin heads
 // ---------------------------------------------------------------------------
-// ---------------------------------------------------------------------------
-// Player skin heads
-// ---------------------------------------------------------------------------
-// Discord does not render markdown images inside embeds, so every player gets
-// a small embed with the mc-heads face as its thumbnail and the name as title.
-function headImageUrl(name) {
-  const key = String(name || '').trim();
-  if (!key) return '';
-  return `https://mc-heads.net/avatar/${encodeURIComponent(key)}/64`;
+// Discord never renders images inside embed text, but it does render custom
+// emoji. Uploaded faces are cached here after start-up: headEmoji(name)
+// returns the `<:head_x:id>` token that sits inline before the player name.
+const headEmojis = new Map();
+
+function emojiTokenName(name) {
+  // Discord emoji names are 2-32 word characters, so the hash keeps them unique.
+  const safe = String(name || '').toLowerCase().replace(/[^\w]/g, '_').slice(0, 16);
+  return `head_${createHash('sha1').update(String(name).toLowerCase()).digest('hex').slice(0, 10)}_${safe}`;
 }
 
-async function playerEmbeds(status) {
-  if (!status.online) return [];
-  const names = [...new Set((status.players?.list || []).map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 8);
-  return names.map((name) => new EmbedBuilder().setColor(0x10b981).setTitle(name.slice(0, 256)).setThumbnail(headImageUrl(name)));
+function headEmoji(name) {
+  return headEmojis.get(String(name || '').toLowerCase()) || '';
+}
+
+// Uploads (or reuses) one application emoji per skin and returns their ids.
+let headEmojiQueue = Promise.resolve();
+
+async function syncHeadEmojis(client, names) {
+  const run = headEmojiQueue.then(() => syncHeadEmojisInner(client, names));
+  headEmojiQueue = run.catch(() => {});
+  return run;
+}
+
+async function syncHeadEmojisInner(client, names) {
+  const unique = [...new Set(names.map((n) => String(n || '').trim()).filter(Boolean))].slice(0, 10);
+  if (!unique.length || !client?.application) return { created: 0 };
+  const missing = unique.filter((name) => !headEmojis.has(name.toLowerCase()));
+  if (!missing.length) return { created: 0 };
+  const existing = await client.application.emojis.fetch().catch(() => null);
+  if (!existing) return { created: 0 };
+  const byToken = new Map();
+  for (const emoji of existing?.values?.() || []) byToken.set(emoji.name, `<:${emoji.name}:${emoji.id}>`);
+  for (const name of [...missing]) {
+    const token = byToken.get(emojiTokenName(name));
+    if (token) {
+      headEmojis.set(name.toLowerCase(), token);
+      missing.splice(missing.indexOf(name), 1);
+    }
+  }
+  if (!missing.length) return { created: 0 };
+  const images = await Promise.all(missing.map((name) => downloadHead(name)));
+  const usable = missing.filter((_, i) => images[i]);
+  if (!usable.length) return { created: 0 };
+  const toDataUri = (buf) => `data:image/png;base64,${buf.toString('base64')}`;
+  const emojis = await client.application.emojis.create({
+    attachments: usable.map((name) => ({
+      attachment: toDataUri(images[missing.indexOf(name)]),
+      name: emojiTokenName(name),
+      description: `Minecraft skin of ${name}`.slice(0, 100),
+    })),
+  });
+  usable.forEach((name, i) => {
+    const emoji = emojis[i];
+    if (emoji) headEmojis.set(name.toLowerCase(), `<:${emoji.name}:${emoji.id}>`);
+  });
+  return { created: emojis.length };
+}
+
+async function downloadHead(name) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(`https://mc-heads.net/avatar/${encodeURIComponent(name)}/32`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const buffer = Buffer.from(await res.arrayBuffer());
+    return buffer.length > 200 ? buffer : null;
+  } catch {
+    return null;
+  }
+}
+
+// Player names on one line each, with the face emoji in front of the name.
+function playerLines(names) {
+  const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
+  return unique.map((name) => (headEmoji(name) ? `${headEmoji(name)} ${name}` : `• ${name}`));
 }
 
 // ---------------------------------------------------------------------------
@@ -1499,12 +1562,12 @@ class BotManager {
     const link = await this.requireLink(interaction);
     if (!link) return;
     const status = await getLinkStatus(link);
+    await syncHeadEmojis(this.client, status.players?.list || []).catch(() => {});
     const embed = statusEmbed(link, status);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
     );
-    const faces = await playerEmbeds(status);
-    return this.reply(interaction, { embeds: [embed, ...faces], components: [row] });
+    return this.reply(interaction, { embeds: [embed], components: [row] });
   }
 
   async handleCopyAddress(interaction) {
@@ -1533,14 +1596,14 @@ class BotManager {
           : `${editionAddress(displayAddress(link), { ...link, ...status })} is not online right now (${status.rawStatus || status.label}).`)] });
     }
     const list = status.players?.list || [];
+    await syncHeadEmojis(this.client, list).catch(() => {});
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle(`👥 Players on ${displayAddress(link)}`)
-      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? list.map((name) => `• **${name}**`).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
+      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
       .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
       .setTimestamp();
-    const faces = await playerEmbeds(status);
-    return this.reply(interaction, { embeds: [embed, ...faces] });
+    return this.reply(interaction, { embeds: [embed] });
   }
 
   async cmdUnlink(interaction) {

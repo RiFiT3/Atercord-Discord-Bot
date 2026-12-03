@@ -1272,7 +1272,6 @@ class BotManager {
   constructor() {
     this.client = null;
     this.pending = new Map();
-    this.actionLocks = new Map();
     this.lastReplies = new Map();
   }
 
@@ -1506,34 +1505,24 @@ class BotManager {
     return link;
   }
 
-  locked(link) {
-    const lockedAt = this.actionLocks.get(link.id);
-    return lockedAt && Date.now() - lockedAt < 12_000;
-  }
 
   async cmdAction(interaction, action) {
     const link = await this.requireLink(interaction);
     if (!link) return;
-    if (this.locked(link)) return this.reply(interaction, { embeds: [errorEmbed(`Another action is already running for **${displayAddress(link)}**. Wait a few seconds.`)] });
-    this.actionLocks.set(link.id, Date.now());
-    try {
-      const creds = { sessionCookie: link.sessionCookie, serverCookie: link.serverCookie, serverAddress: link.serverAddress };
-      const result = action === 'start' ? await aternos.start(creds) : action === 'stop' ? await aternos.stop(creds) : await aternos.restart(creds);
-      invalidateStatus(link.id);
-      if (!result.success) return this.reply(interaction, { embeds: [errorEmbed(result.message)] });
-      const message = actionMessage(link, action, { ok: true, note: result.message });
-      const colors = { start: 0x10b981, stop: 0xf97316, restart: 0xf59e0b };
-      const embed = new EmbedBuilder()
-        .setColor(colors[action])
-        .setTitle(`${actionEmoji(action)} ${message.title}`)
-        .setDescription(`${editionAddress(displayAddress(link), link)} is ${message.text}`)
-        .addFields({ name: 'Address', value: editionAddress(copyAddress(link), link), inline: true })
-        .setFooter({ text: 'Use /status to follow progress.' })
-        .setTimestamp();
-      return this.reply(interaction, { embeds: [embed] });
-    } finally {
-      setTimeout(() => this.actionLocks.delete(link.id), 14_000).unref?.();
-    }
+    const creds = { sessionCookie: link.sessionCookie, serverCookie: link.serverCookie, serverAddress: link.serverAddress };
+    const result = action === 'start' ? await aternos.start(creds) : action === 'stop' ? await aternos.stop(creds) : await aternos.restart(creds);
+    invalidateStatus(link.id);
+    if (!result.success) return this.reply(interaction, { embeds: [errorEmbed(result.message)] });
+    const message = actionMessage(link, action, { ok: true, note: result.message });
+    const colors = { start: 0x10b981, stop: 0xf97316, restart: 0xf59e0b };
+    const embed = new EmbedBuilder()
+      .setColor(colors[action])
+      .setTitle(`${actionEmoji(action)} ${message.title}`)
+      .setDescription(`${editionAddress(displayAddress(link), link)} is ${message.text}`)
+      .addFields({ name: 'Address', value: editionAddress(copyAddress(link), link), inline: true })
+      .setFooter({ text: 'Use /status to follow progress.' })
+      .setTimestamp();
+    return this.reply(interaction, { embeds: [embed] });
   }
 
   async cmdStatus(interaction) {

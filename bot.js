@@ -1273,6 +1273,7 @@ class BotManager {
     this.client = null;
     this.pending = new Map();
     this.actionLocks = new Map();
+    this.lastReplies = new Map();
   }
 
   async start() {
@@ -1299,7 +1300,20 @@ class BotManager {
     });
 
     client.on('interactionCreate', (interaction) => {
-      this.handleInteraction(interaction).catch((err) => console.error('[bot] interaction error:', err));
+      // Answer within Discord's three-second window even if the Aternos calls
+      // inside the handler take longer. A second acknowledgement later comes
+      // back as 40060, which defer() treats as success.
+      const ackGuard = setTimeout(() => {
+        if (interaction.deferred || interaction.replied) return;
+        const ack = interaction.isMessageComponent?.()
+          ? interaction.deferUpdate()
+          : interaction.deferReply({ flags: EPHEMERAL });
+        ack.catch(() => {});
+      }, 1800);
+      ackGuard.unref?.();
+      this.handleInteraction(interaction)
+        .catch((err) => console.error('[bot] interaction error:', err))
+        .finally(() => clearTimeout(ackGuard));
     });
     client.on('error', (err) => console.error('[bot] client error:', err.message));
     client.on('shardError', (err) => console.warn('[bot] shard error:', err.message));
@@ -1309,8 +1323,15 @@ class BotManager {
 
   async handleInteraction(interaction) {
     if (interaction.isChatInputCommand()) return this.handleCommand(interaction);
+    if (interaction.isAutocomplete?.()) return interaction.respond([]).catch(() => {});
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('srv:')) return this.handleSelect(interaction);
     if (interaction.isButton() && interaction.customId.startsWith('copyaddr:')) return this.handleCopyAddress(interaction);
+    // Menus and buttons from messages posted before a restart point at state
+    // this process no longer has. Answer anyway so Discord does not leave the
+    // user with "The application did not respond".
+    if (interaction.isMessageComponent?.() && interaction.isRepliable?.()) {
+      return this.reply(interaction, { embeds: [errorEmbed('That control is from an old session. Run `/configure` again.')] });
+    }
   }
 
   async defer(interaction) {
@@ -1318,24 +1339,75 @@ class BotManager {
       if (!interaction.deferred && !interaction.replied) await interaction.deferReply({ flags: EPHEMERAL });
       return true;
     } catch (err) {
+      // 40060 means the acknowledgement guard already deferred it.
+      if (err?.code === 40060) return true;
+      if (err?.code !== 10062) {
+        try {
+          await interaction.deferReply({ flags: EPHEMERAL });
+          return true;
+        } catch (retryErr) {
+          if (retryErr?.code === 40060) return true;
+        }
+      }
       console.warn('[bot] deferReply failed:', err.code || err.message);
       return false;
     }
   }
 
-  async reply(interaction, payload) {
+  replyKey(interaction) {
+    return `${interaction.user?.id || 'unknown'}:${interaction.channelId || 'dm'}`;
+  }
+
+  // Ephemeral replies are per-user, so the previous one is only removed inside
+  // the same channel. Older than the 15-minute token lifetime means it can no
+  // longer be deleted and is simply forgotten.
+  async deletePreviousReply(interaction) {
+    const key = this.replyKey(interaction);
+    const previous = this.lastReplies.get(key);
+    this.lastReplies.delete(key);
+    if (!previous) return;
+    if (Date.now() - previous.at > 13 * 60_000) return;
     try {
-      if (interaction.deferred || interaction.replied) await interaction.editReply(payload);
-      else await interaction.reply({ ...payload, flags: EPHEMERAL });
+      await interaction.client.rest.delete(`/webhooks/${previous.applicationId}/${previous.token}/messages/${previous.messageId}`);
+    } catch (err) {
+      if (![10008, 10015, 50027].includes(err?.code)) console.warn('[bot] could not clear previous reply:', err?.code || err?.message);
+    }
+  }
+
+  rememberReply(interaction, message) {
+    const messageId = message?.id || message?.message?.id;
+    if (!messageId || !interaction?.token || !interaction.applicationId) return;
+    this.lastReplies.set(this.replyKey(interaction), {
+      applicationId: interaction.applicationId,
+      token: interaction.token,
+      messageId,
+      at: Date.now(),
+    });
+    if (this.lastReplies.size > 2000) this.lastReplies.delete(this.lastReplies.keys().next().value);
+  }
+
+  // Reply on the interaction that was just used, then drop the previous reply
+  // so one command leaves one message in the channel.
+  async reply(interaction, payload) {
+    let message = null;
+    try {
+      if (interaction.deferred || interaction.replied) message = await interaction.editReply(payload);
+      else message = await interaction.reply({ ...payload, flags: EPHEMERAL, fetchReply: true });
     } catch (err) {
       if (![10062, 40060].includes(err?.code)) {
-        try { await interaction.followUp({ ...payload, flags: EPHEMERAL }); } catch {}
+        console.warn(`[bot] reply failed (${err?.code || err?.message}): ${interaction.commandName || interaction.customId || interaction.type}`);
+        try { message = await interaction.followUp({ ...payload, flags: EPHEMERAL, fetchReply: true }); } catch {}
       }
+      return;
     }
+    this.rememberReply(interaction, message);
   }
 
   async handleCommand(interaction) {
     if (!(await this.defer(interaction))) return;
+    // Clear the last reply before answering. If it cannot be deleted the old
+    // message stays and the new one is still posted.
+    await this.deletePreviousReply(interaction);
     try {
       const user = upsertUser(interaction);
       switch (interaction.commandName) {
@@ -1476,12 +1548,15 @@ class BotManager {
   }
 
   async handleCopyAddress(interaction) {
+    // Acknowledge first: a click that is not answered within three seconds
+    // turns the button grey and has to be looked up again.
+    if (!(await this.defer(interaction))) return;
     const id = interaction.customId.slice('copyaddr:'.length);
     const link = getLink(id);
     if (!link || String(link.discordId) !== String(interaction.user.id)) {
-      return interaction.reply({ content: 'That server is not linked to your account.', flags: EPHEMERAL });
+      return this.reply(interaction, { content: 'That server is not linked to your account.' });
     }
-    return interaction.reply({ content: `Server address:\n\`\`\`\n${copyAddress(link)}\n\`\`\``, flags: EPHEMERAL });
+    return this.reply(interaction, { content: 'Server address:\n' + '`'.repeat(3) + '\n' + copyAddress(link) + '\n' + '`'.repeat(3) });
   }
 
   async cmdPlayers(interaction) {

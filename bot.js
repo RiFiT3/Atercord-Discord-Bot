@@ -1212,7 +1212,7 @@ const headEmojis = new Map();
 function emojiTokenName(name) {
   // Discord emoji names are 2-32 word characters, so the hash keeps them unique.
   const safe = String(name || '').toLowerCase().replace(/[^\w]/g, '_').slice(0, 16);
-  return `hd2_${createHash('sha1').update(String(name).toLowerCase()).digest('hex').slice(0, 10)}_${safe}`;
+  return `hd3_${createHash('sha1').update(String(name).toLowerCase()).digest('hex').slice(0, 10)}_${safe}`;
 }
 
 function headEmoji(name) {
@@ -1240,7 +1240,7 @@ async function syncHeadEmojisInner(client, names) {
   });
   if (!existing) return { created: 0 };
   for (const emoji of [...existing.values()]) {
-    if (!emoji.name.startsWith('head_')) continue;
+    if (!/^(head_|hd2_)/.test(emoji.name)) continue;
     try {
       await emoji.delete();
       existing.delete(emoji.id);
@@ -1286,19 +1286,22 @@ async function syncHeadEmojisInner(client, names) {
   return { created };
 }
 
-// Discord uploads keep the image's corners, so cut the 32x32 face into a
-// circle with a one-pixel antialiased edge before handing it to Discord.
+// Discord uploads keep the image's corners, so round the 32x32 face into a
+// rounded square with a one-pixel antialiased edge before handing it to Discord.
 export function roundPng(buffer) {
   try {
     const png = decodePng(buffer);
     if (!png || png.width !== png.height || png.width < 8) return null;
     const { width, height, rgba } = png;
-    const radius = width / 2;
+    const half = width / 2;
+    const radius = width * 0.3;
+    const inner = half - radius;
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
-        const dx = x + 0.5 - radius;
-        const dy = y + 0.5 - radius;
-        const coverage = Math.max(0, Math.min(1, radius - Math.hypot(dx, dy) + 0.5));
+        const dx = Math.abs(x + 0.5 - half) - inner;
+        const dy = Math.abs(y + 0.5 - half) - inner;
+        const outside = Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - radius;
+        const coverage = Math.max(0, Math.min(1, 0.5 - outside));
         const alpha = (y * width + x) * 4 + 3;
         rgba[alpha] = Math.round(rgba[alpha] * coverage);
       }

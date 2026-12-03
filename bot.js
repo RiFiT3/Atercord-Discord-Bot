@@ -1221,7 +1221,8 @@ function headEmoji(name) {
 // Uploads (or reuses) one application emoji per skin and returns their ids.
 let headEmojiQueue = Promise.resolve();
 
-async function syncHeadEmojis(client, names) {
+async function syncHeadEmojis(client, names, token = '') {
+  if (token) client.rest.setToken(token);
   const run = headEmojiQueue.then(() => syncHeadEmojisInner(client, names));
   headEmojiQueue = run.catch(() => {});
   return run;
@@ -1232,7 +1233,10 @@ async function syncHeadEmojisInner(client, names) {
   if (!unique.length || !client?.application) return { created: 0 };
   const missing = unique.filter((name) => !headEmojis.has(name.toLowerCase()));
   if (!missing.length) return { created: 0 };
-  const existing = await client.application.emojis.fetch().catch(() => null);
+  const existing = await client.application.emojis.fetch().catch((err) => {
+    console.warn(`[bot] could not read application emojis: ${err?.code || err?.message}`);
+    return null;
+  });
   if (!existing) return { created: 0 };
   const byToken = new Map();
   for (const emoji of existing?.values?.() || []) byToken.set(emoji.name, `<:${emoji.name}:${emoji.id}>`);
@@ -1246,7 +1250,10 @@ async function syncHeadEmojisInner(client, names) {
   if (!missing.length) return { created: 0 };
   const images = await Promise.all(missing.map((name) => downloadHead(name)));
   const usable = missing.filter((_, i) => images[i]);
-  if (!usable.length) return { created: 0 };
+  if (!usable.length) {
+    console.warn(`[bot] could not download ${missing.length} player skin face(s)`);
+    return { created: 0 };
+  }
   const toDataUri = (buf) => `data:image/png;base64,${buf.toString('base64')}`;
   let created = 0;
   // discord.js creates one application emoji per call, so upload sequentially
@@ -1264,6 +1271,7 @@ async function syncHeadEmojisInner(client, names) {
       console.warn(`[bot] could not upload ${name} face:`, err?.message || err);
     }
   }
+  if (created) console.log(`[bot] uploaded ${created} player face emoji`);
   return { created };
 }
 
@@ -1405,7 +1413,7 @@ class BotManager {
     if (!previous) return;
     if (Date.now() - previous.at > 13 * 60_000) return;
     try {
-      await interaction.client.rest.delete(`/webhooks/${previous.applicationId}/${previous.token}/messages/${previous.messageId}`);
+      await interaction.client.rest.delete(`/webhooks/${previous.applicationId}/${previous.token}/messages/${previous.messageId}`, { auth: false });
     } catch (err) {
       if (![10008, 10015, 50027].includes(err?.code)) console.warn('[bot] could not clear previous reply:', err?.code || err?.message);
     }
@@ -1567,7 +1575,7 @@ class BotManager {
     const link = await this.requireLink(interaction);
     if (!link) return;
     const status = await getLinkStatus(link);
-    await syncHeadEmojis(this.client, status.players?.list || []).catch(() => {});
+    await syncHeadEmojis(this.client, status.players?.list || [], this.client.token).catch(() => {});
     const embed = statusEmbed(link, status);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
@@ -1601,7 +1609,7 @@ class BotManager {
           : `${editionAddress(displayAddress(link), { ...link, ...status })} is not online right now (${status.rawStatus || status.label}).`)] });
     }
     const list = status.players?.list || [];
-    await syncHeadEmojis(this.client, list).catch(() => {});
+    await syncHeadEmojis(this.client, list, this.client.token).catch(() => {});
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle(`👥 Players on ${displayAddress(link)}`)

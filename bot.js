@@ -1248,18 +1248,23 @@ async function syncHeadEmojisInner(client, names) {
   const usable = missing.filter((_, i) => images[i]);
   if (!usable.length) return { created: 0 };
   const toDataUri = (buf) => `data:image/png;base64,${buf.toString('base64')}`;
-  const emojis = await client.application.emojis.create({
-    attachments: usable.map((name) => ({
-      attachment: toDataUri(images[missing.indexOf(name)]),
-      name: emojiTokenName(name),
-      description: `Minecraft skin of ${name}`.slice(0, 100),
-    })),
-  });
-  usable.forEach((name, i) => {
-    const emoji = emojis[i];
-    if (emoji) headEmojis.set(name.toLowerCase(), `<:${emoji.name}:${emoji.id}>`);
-  });
-  return { created: emojis.length };
+  let created = 0;
+  // discord.js creates one application emoji per call, so upload sequentially
+  // and let its REST handler deal with rate limits.
+  for (const name of usable) {
+    try {
+      const emoji = await client.application.emojis.create({
+        attachment: toDataUri(images[missing.indexOf(name)]),
+        name: emojiTokenName(name),
+      });
+      if (!emoji) continue;
+      headEmojis.set(name.toLowerCase(), `<:${emoji.name}:${emoji.id}>`);
+      created += 1;
+    } catch (err) {
+      console.warn(`[bot] could not upload ${name} face:`, err?.message || err);
+    }
+  }
+  return { created };
 }
 
 async function downloadHead(name) {

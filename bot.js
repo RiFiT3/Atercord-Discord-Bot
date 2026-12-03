@@ -1202,51 +1202,21 @@ function friendlyError(err) {
 // ---------------------------------------------------------------------------
 // Player skin heads
 // ---------------------------------------------------------------------------
-const headCache = new Map();
-const HEAD_TTL = 6 * 60 * 60_000;
-
-async function resolveHeadUrl(name) {
-  const key = String(name || '').toLowerCase();
+// ---------------------------------------------------------------------------
+// Player skin heads
+// ---------------------------------------------------------------------------
+// Discord does not render markdown images inside embeds, so every player gets
+// a small embed with the mc-heads face as its thumbnail and the name as title.
+function headImageUrl(name) {
+  const key = String(name || '').trim();
   if (!key) return '';
-  const cached = headCache.get(key);
-  if (cached && Date.now() - cached.at < HEAD_TTL) return cached.url;
-  if (cached?.promise) return cached.promise;
-  const promise = (async () => {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
-      const res = await fetch(`https://mc-heads.net/avatar/${encodeURIComponent(name)}/64`, { signal: controller.signal });
-      clearTimeout(timer);
-      if (!res.ok) return '';
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('image')) return '';
-      const buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.length < 200) return '';
-      return `data:${contentType.split(';')[0]};base64,${buffer.toString('base64')}`;
-    } catch { return ''; }
-  })();
-  headCache.set(key, { at: 0, url: '', promise });
-  const url = await promise;
-  headCache.set(key, { at: Date.now(), url });
-  return url;
+  return `https://mc-heads.net/avatar/${encodeURIComponent(key)}/64`;
 }
 
-async function playerLines(names) {
-  const unique = [...new Set(names.map((n) => String(n || '').trim()).filter(Boolean))].slice(0, 10);
-  const urls = await Promise.all(unique.map((name) => resolveHeadUrl(name)));
-  return unique.map((name, index) => (urls[index] ? `![${name}](${urls[index]}) ${name}` : `• ${name}`));
-}
-
-async function withPlayerHeads(embed, status) {
-  if (!status.online) return embed;
-  const names = [...new Set((status.players?.list || []).map((n) => cleanPlayerName(n)).filter(Boolean))];
-  if (!names.length) return embed;
-  const lines = await playerLines(names);
-  const fields = embed.data.fields || [];
-  const index = fields.findIndex((field) => String(field.name).startsWith('Online players'));
-  if (index === -1) embed.addFields({ name: `Online players (${names.length})`, value: lines.join('\n').slice(0, 1000) });
-  else embed.spliceFields(index, 1, { name: `Online players (${names.length})`, value: lines.join('\n').slice(0, 1000) });
-  return embed;
+async function playerEmbeds(status) {
+  if (!status.online) return [];
+  const names = [...new Set((status.players?.list || []).map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 8);
+  return names.map((name) => new EmbedBuilder().setColor(0x10b981).setTitle(name.slice(0, 256)).setThumbnail(headImageUrl(name)));
 }
 
 // ---------------------------------------------------------------------------
@@ -1529,11 +1499,12 @@ class BotManager {
     const link = await this.requireLink(interaction);
     if (!link) return;
     const status = await getLinkStatus(link);
-    const embed = await withPlayerHeads(statusEmbed(link, status), status);
+    const embed = statusEmbed(link, status);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
     );
-    return this.reply(interaction, { embeds: [embed], components: [row] });
+    const faces = await playerEmbeds(status);
+    return this.reply(interaction, { embeds: [embed, ...faces], components: [row] });
   }
 
   async handleCopyAddress(interaction) {
@@ -1568,7 +1539,8 @@ class BotManager {
       .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? list.map((name) => `• **${name}**`).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
       .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
       .setTimestamp();
-    return this.reply(interaction, { embeds: [embed] });
+    const faces = await playerEmbeds(status);
+    return this.reply(interaction, { embeds: [embed, ...faces] });
   }
 
   async cmdUnlink(interaction) {

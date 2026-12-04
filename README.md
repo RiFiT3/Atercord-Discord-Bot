@@ -47,7 +47,7 @@ Global commands can take a few minutes to show up the first time.
 
 There is a big square near the top of `bot.js`. Paste the token into `INLINE_BOT_TOKEN`. If that box is left as the placeholder, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, or `BOT_TOKEN` is used instead.
 
-Do not commit the token, paste it in an issue, or send it to strangers.
+Do not put a real token in a public copy, paste it in an issue, or send it to strangers.
 
 ### Aternos cookie
 
@@ -63,6 +63,7 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 
 - **Memory only.** A restart wipes every link and session. Everyone runs `/configure` again. Annoying, but there is nothing to provision.
 - **Cloudflare.** Aternos blocks a lot of datacenter IPs. The bot uses `wreq-js` for a real Chrome TLS/HTTP2 fingerprint, then `curl-impersonate-chrome` if installed, then normal `fetch`. If every transport gets challenged, use a VPS or another network. It will say the session could not be verified instead of lying.
+- **Edition icons.** The bot uploads `apexion_java` and `apexion_bedrock` as application emojis on first start, so the grass and bedrock blocks render instead of flat squares. If Discord rejects the upload, it falls back to 🌿 and 🪨.
 - **One instance per token.** Two copies will reconnect and fight over slash commands.
 - **Health check.** `GET /health` on `$SERVER_PORT`, falling back to `$PORT` and then `3000`, for Render, Railway, Replit, Pella, and similar hosts. Start command: `npm start`.
 - **Entry file.** `npm start` runs `index.js`, which hands off to `bot.js`. Running `node bot.js` directly still works, so a panel locked to either name is fine.
@@ -84,6 +85,7 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 - **Session invalid** — copy a fresh `ATERNOS_SESSION`.
 - **Status unknown** — that is not offline. Both checks failed; try again.
 - **Bedrock player list empty** — Bedrock does not return names in the ping.
+- **`/stop` or `/restart` rejected** — the bot fetches a fresh Aternos action token for every command now. If the server is still starting, wait for `/status` to say online and try again.
 
 ## Security
 

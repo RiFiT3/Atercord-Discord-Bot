@@ -7,9 +7,8 @@ import zlib from 'node:zlib';
    A complete Aternos Discord bot in one file.
 
    STEP 1 — SET YOUR BOT TOKEN
-   Scroll down to the big "EDIT YOUR BOT TOKEN HERE" block and replace
-   INLINE_BOT_TOKEN with your own bot token, or set DISCORD_TOKEN in your
-   hosting panel. Environment variables always win over the inline value.
+   Use the boxed INLINE_BOT_TOKEN line below, or leave it as the placeholder
+   and set DISCORD_TOKEN in your hosting panel. The boxed token is used first.
 
    STEP 2 — RUN IT
    npm install
@@ -19,7 +18,8 @@ import zlib from 'node:zlib';
    • keeps all user links in memory (no MongoDB, no SQLite, no files);
    • has no web admin panel and no admin login;
    • works on Railway, Render, Replit, Pella and other Node.js hosts;
-   • exposes /health on $SERVER_PORT (or $PORT) so web hosts stay happy.
+   • exposes /health on $SERVER_PORT (or $PORT) so web hosts stay happy;
+   • uploads the grass and bedrock block icons on first start.
 
    Aternos note: Aternos protects its pages with Cloudflare. This bot uses the
    wreq-js Chrome TLS fingerprint automatically, falls back to curl-impersonate
@@ -61,7 +61,25 @@ const PRESENCE = process.env.BOT_PRESENCE || 'Aternos servers • /configure';
 const PORT = Number(process.env.SERVER_PORT) || Number(process.env.PORT) || 3000;
 const EPHEMERAL = MessageFlags.Ephemeral;
 
-const EDITION_FALLBACK = { java: '🟩', bedrock: '🟫' };
+// Edition blocks are Discord application emojis so they render inline in
+// messages, embed titles, and the select menu. The 32x32 PNGs are embedded to
+// keep this a single-file edition; they are uploaded once at startup.
+const EDITION_FALLBACK = { java: '🌿', bedrock: '🪨' };
+const EDITION_EMOJI_FILES = [
+  { edition: 'java', name: 'apexion_java', data: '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' },
+  { edition: 'bedrock', name: 'apexion_bedrock', data: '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' },
+];
+const editionEmojis = { java: null, bedrock: null };
+
+function setEditionEmoji(edition, emoji) {
+  if (!(edition in editionEmojis) || !emoji?.id || !emoji?.name) return;
+  editionEmojis[edition] = { id: String(emoji.id), name: String(emoji.name) };
+}
+
+function editionEmojiMarkup(edition) {
+  const emoji = editionEmojis[edition];
+  return emoji ? `<:${emoji.name}:${emoji.id}>` : (EDITION_FALLBACK[edition] || EDITION_FALLBACK.java);
+}
 
 // ---------------------------------------------------------------------------
 // Small display helpers
@@ -123,11 +141,40 @@ function serverEdition(source = {}) {
 }
 
 function editionAddress(address, source = {}) {
-  return `${EDITION_FALLBACK[serverEdition(source)]} \`${address}\``;
+  return `${editionEmojiMarkup(serverEdition(source))} \`${address}\``;
 }
 
 function editionEmojiOption(source = {}) {
-  return EDITION_FALLBACK[serverEdition(source)];
+  const edition = serverEdition(source);
+  return editionEmojis[edition] || EDITION_FALLBACK[edition];
+}
+
+async function ensureEditionEmojis(client) {
+  if (!client?.application) return;
+  let existing;
+  try {
+    existing = await client.application.emojis.fetch();
+  } catch (err) {
+    console.warn('[bot] could not read application emojis:', err?.code || err?.message);
+    return;
+  }
+  for (const item of EDITION_EMOJI_FILES) {
+    let emoji = existing.find((candidate) => candidate.name === item.name);
+    if (!emoji) {
+      try {
+        emoji = await client.application.emojis.create({
+          attachment: Buffer.from(item.data, 'base64'),
+          name: item.name,
+        });
+        existing.set(emoji.id, emoji);
+        console.log(`[bot] uploaded edition emoji ${emoji.name}.`);
+      } catch (err) {
+        console.warn(`[bot] could not upload ${item.name} emoji:`, err?.message || err);
+        continue;
+      }
+    }
+    setEditionEmoji(item.edition, emoji);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -643,10 +690,12 @@ class AternosClient {
     return servers;
   }
 
-  async getToken(creds) {
+  async getToken(creds, force = false) {
     const key = `${normalizeSession(creds.sessionCookie).slice(0, 12)}:${normalizeServerCookie(creds.serverCookie)}`;
-    const cached = this.tokenCache.get(key);
-    if (cached && Date.now() - cached.at < 120_000) return cached.token;
+    if (!force) {
+      const cached = this.tokenCache.get(key);
+      if (cached && Date.now() - cached.at < 120_000) return cached.token;
+    }
     const page = await this.fetchPage(creds);
     if (page.token) this.tokenCache.set(key, { token: page.token, at: Date.now() });
     return page.token || '';
@@ -667,27 +716,46 @@ class AternosClient {
     return `https://aternos.org/ajax/server/${action}?${params.toString()}`;
   }
 
-  classifyResponse(raw) {
+  classifyResponse(raw, action = '') {
     let data = null;
     try { data = JSON.parse(raw); } catch {}
     if (!data) {
-      if (!raw) return { kind: 'fail', message: 'Aternos returned an empty response.' };
-      if (isLoginPage(raw)) return { kind: 'fail', code: 'INVALID_SESSION', message: 'Aternos session expired. Re-link your cookie.' };
-      if (isChallenge(raw)) return { kind: 'fail', code: 'RATE_LIMITED', message: 'Aternos is rate-limiting this host. Try again later.' };
+      const text = String(raw || '').trim();
+      if (!text) {
+        // Some Aternos stop/restart endpoints answer with an empty 2xx body.
+        // runAction handles that case using the HTTP status.
+        return { kind: 'fail', message: 'Aternos returned an empty response.' };
+      }
+      if (/^(?:ok|success|true)$/i.test(text)) return { kind: 'ok' };
+      if (isLoginPage(text)) return { kind: 'fail', code: 'INVALID_SESSION', message: 'Aternos session expired. Re-link your cookie.' };
+      if (isChallenge(text)) return { kind: 'fail', code: 'RATE_LIMITED', message: 'Aternos is rate-limiting this host. Try again later.' };
       return { kind: 'fail', message: 'Aternos returned an unexpected response.' };
     }
     if (data.success === true) return { kind: 'ok', data };
     const status = String(data?.data?.status || data?.status || data?.error || data?.message || '').toLowerCase();
     const message = data?.data?.message || data?.message || data?.error || status || 'Aternos rejected the action.';
-    if (status === 'already' || status === 'prepared' || status.includes('inline') || status.includes('already') || status.includes('prepared')) return { kind: 'ok', data, message };
+    if (['ok', 'success', 'already', 'prepared'].includes(status) || status.includes('inline') || status.includes('already') || status.includes('prepared')) return { kind: 'ok', data, message };
+    if (action === 'restart' && /\b(?:restarting|restarted)\b/.test(`${status} ${message}`.toLowerCase())) return { kind: 'ok', data, message };
+    // Stopping an already-stopped server is a success, not an Aternos error.
+    if (action === 'stop' && /\b(?:not running|not started|not online|already (?:stopped|stopping|offline)|stopping|stopped|offline)\b/.test(`${status} ${message}`.toLowerCase())) {
+      return { kind: 'ok', data, message };
+    }
+    // If Aternos rejects a cached token, re-run the action with a fresh page
+    // token instead of showing a confusing failure.
+    if (/\b(?:invalid|expired|missing|bad)\b[^.]{0,30}\btoken\b|\btoken\b[^.]{0,30}\b(?:invalid|expired|missing|bad)\b/.test(`${status} ${message}`.toLowerCase())) {
+      return { kind: 'token', data, message };
+    }
     if (status.includes('update') || status.includes('version')) return { kind: 'update', data, message };
     if (status.includes('eula')) return { kind: 'eula', data, message };
     if (['ad', 'ads', 'adblock', 'video', 'confirm', 'wait', 'waiting', 'queue_confirm', 'reward', 'popup', 'advertisement'].includes(status) || /\b(ad|confirm|wait|queue|reward|popup|video)\b/.test(status)) return { kind: 'confirm', data, message };
     return { kind: 'fail', data, message };
   }
 
-  async rawAction(creds, action, extra = {}) {
-    const token = await this.getToken(creds);
+  async rawAction(creds, action, extra = {}, tokenOverride = '') {
+    // Aternos rotates/invalidates the AJAX token. Reuse the token from the
+    // page fetched at the start of this action, but fetch a fresh one for any
+    // confirmation/retry instead of relying on the two-minute cache.
+    const token = tokenOverride || await this.getToken(creds, true);
     if (!token) throw new AternosError('NO_TOKEN', 'Could not read the Aternos authorization token. Re-link the server.');
     const sec = generateSec();
     const serverCookie = normalizeServerCookie(creds.serverCookie);
@@ -713,8 +781,12 @@ class AternosClient {
         if (action === 'stop' && (status === 'offline' || status === 'crashed')) return { success: true, message: 'already-offline', state: before.state };
         if (['starting', 'loading', 'preparing', 'queue'].includes(status)) note = 'starting';
       }
-      let result = await this.rawAction(creds, action);
-      let parsed = this.classifyResponse(result.raw);
+      let result = await this.rawAction(creds, action, {}, before?.token || '');
+      // A 2xx with no JSON body is still an accepted stop/restart request.
+      if (['stop', 'restart'].includes(action) && !String(result.raw || '').trim() && result.status >= 200 && result.status < 300) {
+        return { success: true, message: '', note, state: before?.state };
+      }
+      let parsed = this.classifyResponse(result.raw, action);
       let rounds = 0;
       while (parsed.kind !== 'ok' && parsed.kind !== 'fail' && rounds < 3) {
         rounds++;
@@ -722,15 +794,18 @@ class AternosClient {
         if (parsed.kind === 'confirm') {
           await this.rawAction(creds, 'confirm', extra).catch(() => null);
           result = await this.rawAction(creds, action, { dismissUpdate: 'true' });
-          parsed = this.classifyResponse(result.raw);
+          parsed = this.classifyResponse(result.raw, action);
         } else if (parsed.kind === 'eula') {
           await request('https://aternos.org/ajax/eula?accept=true&eula=true', this.cookiesFor(creds, generateSec()), { 'X-Requested-With': 'XMLHttpRequest', 'Referer': 'https://aternos.org/server/' }, 7000).catch(() => null);
           await request('https://aternos.org/ajax/server/eula?accept=true&eula=true', this.cookiesFor(creds, generateSec()), { 'X-Requested-With': 'XMLHttpRequest', 'Referer': 'https://aternos.org/server/' }, 7000).catch(() => null);
           result = await this.rawAction(creds, action, { acceptEula: 'true', 'accept-eula': 'true' });
-          parsed = this.classifyResponse(result.raw);
+          parsed = this.classifyResponse(result.raw, action);
         } else if (parsed.kind === 'update') {
           result = await this.rawAction(creds, action, { dismissUpdate: 'true', update: 'false', ignoreUpdate: 'true' });
-          parsed = this.classifyResponse(result.raw);
+          parsed = this.classifyResponse(result.raw, action);
+        } else if (parsed.kind === 'token') {
+          result = await this.rawAction(creds, action, extra);
+          parsed = this.classifyResponse(result.raw, action);
         } else break;
       }
       if (parsed.kind === 'ok') return { success: true, message: parsed.message || '', note, state: before?.state };
@@ -738,13 +813,35 @@ class AternosClient {
     });
   }
 
+  async waitForOffline(creds, timeoutMs = 30_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const page = await this.fetchPage(creds).catch(() => null);
+      if (page && ['offline', 'crashed'].includes(page.state.status)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    return false;
+  }
+
   start(creds) { return this.runAction(creds, 'start'); }
   stop(creds) { return this.runAction(creds, 'stop'); }
   async restart(creds) {
-    const direct = await this.runAction(creds, 'restart');
+    // Some Aternos servers reject /restart even though stop + start works.
+    // Never let a thrown restart request skip that fallback.
+    let direct;
+    try {
+      direct = await this.runAction(creds, 'restart');
+    } catch (err) {
+      direct = { success: false, message: err?.message || 'Restart failed.' };
+    }
     if (direct.success) return direct;
     const stopped = await this.runAction(creds, 'stop').catch(() => null);
-    await new Promise((resolve) => setTimeout(resolve, 2500));
+    // A stop takes longer than 2.5 seconds on most Aternos servers. Starting
+    // too early fails with "already starting" and looks like restart is broken.
+    const offline = await this.waitForOffline(creds, 30_000).catch(() => false);
+    if (!offline) {
+      return { success: false, message: stopped?.message || 'The server did not stop in time. Try /stop, wait for offline, then /start.' };
+    }
     const started = await this.runAction(creds, 'start').catch(() => null);
     if (started?.success) return { success: true, message: '' };
     return { success: false, message: direct.message || stopped?.message || 'Restart failed.' };
@@ -1205,7 +1302,7 @@ function statusEmbed(link, status) {
   const address = displayAddress(link);
   const embed = new EmbedBuilder()
     .setColor(statusColor(status.status))
-    .setTitle(`${EDITION_FALLBACK[serverEdition({ ...link, ...status })]} ${address}`)
+    .setTitle(`${editionEmojiMarkup(serverEdition({ ...link, ...status }))} ${address}`)
     .setDescription(
       status.online
         ? `🟢 Online${status.reachable === false ? ' · Aternos connected, game ping blocked' : ''}`
@@ -1523,6 +1620,7 @@ class BotManager {
       try {
         client.user.setPresence({ activities: [{ name: PRESENCE, type: 3 }], status: 'online' });
       } catch {}
+      try { await ensureEditionEmojis(client); } catch (err) { console.warn('[bot] edition emoji setup failed:', err?.message || err); }
       try {
         await client.application.commands.set(commands);
         console.log(`[bot] Registered ${commands.length} global slash commands.`);

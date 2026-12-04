@@ -6,9 +6,10 @@ import zlib from 'node:zlib';
    ----------------------------------------------------------------------------
    A complete Aternos Discord bot in one file.
 
-   STEP 1 — SET YOUR BOT TOKEN
-   Use the boxed INLINE_BOT_TOKEN line below, or leave it as the placeholder
-   and set DISCORD_TOKEN in your hosting panel. The boxed token is used first.
+   STEP 1 — PASTE YOUR BOT TOKEN
+   Paste the token anywhere inside the box below, on any line. Labels, quotes,
+   and extra spaces around it are fine. You can also set DISCORD_TOKEN in your
+   hosting panel. The bot never prints or writes the token.
 
    STEP 2 — RUN IT
    npm install
@@ -42,19 +43,57 @@ import { pathToFileURL } from 'node:url';
 
 /* ╔══════════════════════════════════════════════════════════════════════════╗
    ║                                                                          ║
-   ║           >>>  PASTE YOUR DISCORD BOT TOKEN ON THE LINE BELOW  <<<       ║
+   ║      >>>  PASTE YOUR DISCORD BOT TOKEN ANYWHERE IN THIS BOX  <<<        ║
    ║                                                                          ║
-   ║                PRIVATE TEST COPY — THE TOKEN IS FILLED IN                ║
+   ║   Any line, any position. Labels, quotes, and spaces are okay.           ║
    ║                                                                          ║
    ╚══════════════════════════════════════════════════════════════════════════╝ */
-const INLINE_BOT_TOKEN = 'REDACTED_DISCORD_TOKEN'; // <-- your bot token
+const INLINE_BOT_TOKEN = 'PASTE_YOUR_DISCORD_BOT_TOKEN_HERE'; // optional exact slot
 const TOKEN_PLACEHOLDER_RE = /^(?:PASTE_YOUR_DISCORD_BOT_TOKEN_HERE|<your real token>)$/;
+// Accept a token pasted with labels, quotes, spaces, or extra text around it.
+// This lets people paste into the box, into any line of .env/token.txt, into a
+// comment anywhere in this file, or into the hosting panel without having to
+// match an exact format.
+const TOKEN_PATTERN = /(?:mfa\.[A-Za-z0-9_-]{80,}|[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40})/;
+const TOKEN_PATTERN_GLOBAL = new RegExp(TOKEN_PATTERN.source, 'g');
 
-const ENV_BOT_TOKEN = (process.env.DISCORD_TOKEN || process.env.DISCORD_BOT_TOKEN || process.env.BOT_TOKEN || '').trim();
-const INLINE_TOKEN = INLINE_BOT_TOKEN.trim();
+function cleanTokenText(value) {
+  const text = String(value || '');
+  const match = text.match(TOKEN_PATTERN);
+  return match ? match[0] : text.replace(/^[\s"']+|[\s"']+$/g, '').trim();
+}
+
+function tokenFromFiles() {
+  // Optional convenience files. They are read-only; the bot never writes them.
+  for (const file of ['.env', 'token.txt', 'token', 'bot-token.txt']) {
+    try {
+      const text = fs.readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
+      const matches = text.match(TOKEN_PATTERN_GLOBAL);
+      if (matches?.length) return matches[matches.length - 1];
+    } catch {}
+  }
+  return '';
+}
+
+function tokenFromSource() {
+  // Last resort: a token pasted anywhere into a comment or string in this file.
+  try {
+    const source = fs.readFileSync(new URL(import.meta.url), 'utf8');
+    const matches = source.match(TOKEN_PATTERN_GLOBAL);
+    return matches?.length ? matches[matches.length - 1] : '';
+  } catch {
+    return '';
+  }
+}
+
+const ENV_BOT_TOKEN = cleanTokenText(process.env.DISCORD_TOKEN || process.env.DISCORD_BOT_TOKEN || process.env.BOT_TOKEN || '');
+const INLINE_TOKEN = cleanTokenText(INLINE_BOT_TOKEN);
 // Compare against a literal pattern, never against the editable constant, so
 // pasting a real token cannot make the bot reject its own value.
-const BOT_TOKEN = (TOKEN_PLACEHOLDER_RE.test(INLINE_TOKEN) ? '' : INLINE_TOKEN) || ENV_BOT_TOKEN;
+const BOT_TOKEN = (TOKEN_PLACEHOLDER_RE.test(INLINE_TOKEN) ? '' : INLINE_TOKEN)
+  || ENV_BOT_TOKEN
+  || tokenFromFiles()
+  || tokenFromSource();
 
 const PRESENCE = process.env.BOT_PRESENCE || 'Aternos servers • /configure';
 // Some panels expose the public route as SERVER_PORT while PORT stays at 3000.
@@ -348,6 +387,46 @@ async function runWreq(url, cookies, headers = {}, timeoutMs = 9000) {
   }
 }
 
+// Many users can ask for a status update at the same time. Aternos and
+// Cloudflare do not like a burst of hundreds of requests, so every outbound
+// Aternos request goes through this small FIFO gate. The queue is bounded and
+// excess work is rejected quickly instead of growing memory without limit.
+const ATERNOS_CONCURRENCY = Math.max(1, Math.min(32, Number(process.env.ATERNOS_CONCURRENCY) || 8));
+const ATERNOS_QUEUE_LIMIT = Math.max(ATERNOS_CONCURRENCY, Math.min(2000, Number(process.env.ATERNOS_QUEUE_LIMIT) || 250));
+const ATERNOS_QUEUE_TIMEOUT_MS = Math.max(5_000, Math.min(120_000, Number(process.env.ATERNOS_QUEUE_TIMEOUT_MS) || 60_000));
+let activeAternosRequests = 0;
+const aternosWaiters = [];
+
+function acquireAternosSlot() {
+  if (activeAternosRequests < ATERNOS_CONCURRENCY) {
+    activeAternosRequests += 1;
+    return Promise.resolve();
+  }
+  if (aternosWaiters.length >= ATERNOS_QUEUE_LIMIT) {
+    return Promise.reject(new AternosError('BUSY', 'The bot is handling a lot of Aternos requests right now. Please try again in a moment.', true));
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject, timer: null };
+    waiter.timer = setTimeout(() => {
+      const index = aternosWaiters.indexOf(waiter);
+      if (index !== -1) aternosWaiters.splice(index, 1);
+      reject(new AternosError('BUSY', 'Aternos is taking longer than usual to respond. Please try again in a moment.', true));
+    }, ATERNOS_QUEUE_TIMEOUT_MS);
+    waiter.timer.unref?.();
+    aternosWaiters.push(waiter);
+  });
+}
+
+function releaseAternosSlot() {
+  const next = aternosWaiters.shift();
+  if (next) {
+    clearTimeout(next.timer);
+    next.resolve();
+    return;
+  }
+  activeAternosRequests = Math.max(0, activeAternosRequests - 1);
+}
+
 async function runFetch(url, cookies, headers = {}, timeoutMs = 9000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -372,7 +451,7 @@ async function runFetch(url, cookies, headers = {}, timeoutMs = 9000) {
   }
 }
 
-async function request(url, cookies, headers = {}, timeoutMs = 9000) {
+async function requestNow(url, cookies, headers = {}, timeoutMs = 9000) {
   // A real browser TLS/HTTP2 fingerprint passes Aternos' Cloudflare checks on
   // most hosts. curl-impersonate is still honoured when it is installed, and
   // plain fetch is the last resort.
@@ -390,6 +469,15 @@ async function request(url, cookies, headers = {}, timeoutMs = 9000) {
   if (browserTls?.body) return browserTls;
   if (curlBody) return { body: curlBody, status: 200, finalUrl: url };
   return plain;
+}
+
+async function request(url, cookies, headers = {}, timeoutMs = 9000) {
+  await acquireAternosSlot();
+  try {
+    return await requestNow(url, cookies, headers, timeoutMs);
+  } finally {
+    releaseAternosSlot();
+  }
 }
 
 function normalizeSession(raw) {
@@ -1204,8 +1292,15 @@ const statusInflight = new Map();
 const STATUS_TTL = 45_000;
 
 function invalidateStatus(linkId) {
-  if (linkId) statusCache.delete(linkId);
-  else statusCache.clear();
+  if (linkId) {
+    statusCache.delete(linkId);
+    const link = getLink(linkId);
+    if (link) link.statusEpoch = (Number(link.statusEpoch) || 0) + 1;
+    return;
+  }
+  statusCache.clear();
+  // A global invalidation also makes any request already in flight stale.
+  for (const link of links.values()) link.statusEpoch = (Number(link.statusEpoch) || 0) + 1;
 }
 
 function humanStatus(state, live) {
@@ -1357,11 +1452,20 @@ async function getLinkStatus(link, { force = false } = {}) {
     // A forced check must not reuse a request that started before /start or
     // /stop. Let the old request finish, then run a genuinely fresh check.
     await statusInflight.get(link.id).catch(() => {});
+    // A burst of forced checks for the same server should share the result
+    // that was just produced instead of starting one request per interaction.
+    const fresh = statusCache.get(link.id);
+    if (fresh && Date.now() - fresh.at < 2_000) return fresh.value;
   }
+  const epoch = Number(link.statusEpoch) || 0;
   const promise = computeStatus(link)
     .catch((err) => ({ status: 'unknown', online: false, reachable: false, label: 'Unknown', players: { online: 0, max: 0, list: [] }, checkedAt: Date.now(), error: err.message, errorCode: err.code || '' }))
     .then((value) => {
-      rememberStatus(link.id, value);
+      // Do not let a slow request started before /start or /stop repopulate
+      // the cache with the old state.
+      if (getLink(link.id) === link && (Number(link.statusEpoch) || 0) === epoch) {
+        rememberStatus(link.id, value);
+      }
       statusInflight.delete(link.id);
       return value;
     });
@@ -1486,13 +1590,25 @@ function headEmoji(name, guildId = null) {
 }
 
 // Uploads (or reuses) one application emoji per skin and returns their ids.
+// The global emoji slot limit means this work is naturally serialized. Keep a
+// small bounded queue so a traffic spike cannot leave thousands of upload
+// promises (and their player-name arrays) waiting in memory. Commands beyond
+// the limit still render player heads through the card fallback.
+const HEAD_QUEUE_LIMIT = Math.max(1, Math.min(128, Number(process.env.HEAD_QUEUE_LIMIT) || 24));
 let headEmojiQueue = Promise.resolve();
+let headEmojiQueueDepth = 0;
 
 async function syncHeadEmojis(client, names, token = '', guild = null) {
-  if (token) client.rest.setToken(token);
-  const run = headEmojiQueue.then(() => syncHeadEmojisInner(client, names, guild));
-  headEmojiQueue = run.catch(() => {});
-  return run;
+  if (headEmojiQueueDepth >= HEAD_QUEUE_LIMIT) return { created: 0, skipped: true };
+  headEmojiQueueDepth += 1;
+  try {
+    if (token) client.rest.setToken(token);
+    const run = headEmojiQueue.then(() => syncHeadEmojisInner(client, names, guild));
+    headEmojiQueue = run.catch(() => {});
+    return await run;
+  } finally {
+    headEmojiQueueDepth = Math.max(0, headEmojiQueueDepth - 1);
+  }
 }
 
 async function syncHeadEmojisInner(client, names, guild = null) {
@@ -1768,11 +1884,11 @@ const commands = [
 ].map((command) => command.toJSON());
 
 const PENDING_TTL = 10 * 60_000;
-const PENDING_LIMIT = 64;
-const LAST_REPLY_LIMIT = 512;
-const STATUS_CACHE_LIMIT = 250;
-const TOKEN_CACHE_LIMIT = 100;
-const HEAD_CACHE_LIMIT = 500;
+const PENDING_LIMIT = 128;
+const LAST_REPLY_LIMIT = 2048;
+const STATUS_CACHE_LIMIT = 1000;
+const TOKEN_CACHE_LIMIT = 500;
+const HEAD_CACHE_LIMIT = 1000;
 
 // Discord.js normally keeps an unbounded cache for every structure it sees.
 // This bot only needs guilds, the bot member, a small user window, emojis and
@@ -1822,6 +1938,18 @@ const CLIENT_OPTIONS = {
   allowedMentions: { parse: [], repliedUser: false },
 };
 
+// A hard ceiling on simultaneous command/component work. Beyond this point the
+// event is answered with a short "busy" message instead of creating another
+// promise, timer, and Aternos queue entry. This is the difference between a
+// busy bot and a bot that runs out of memory during a traffic spike.
+const MAX_ACTIVE_INTERACTIONS = Math.max(32, Math.min(5000, Number(process.env.MAX_ACTIVE_INTERACTIONS) || 500));
+// Also bound the number of "busy" replies being sent. During a huge burst the
+// gateway can deliver far more events than we can process; letting every one
+// create a REST promise would just move the memory spike into discord.js.
+const MAX_BUSY_REPLIES = 50;
+let activeInteractions = 0;
+let busyReplies = 0;
+
 class BotManager {
   constructor() {
     this.client = null;
@@ -1854,6 +1982,26 @@ class BotManager {
     });
 
     client.on('interactionCreate', (interaction) => {
+      // Autocomplete must answer immediately; it does not do any Aternos work.
+      if (interaction.isAutocomplete?.()) {
+        interaction.respond([]).catch(() => {});
+        return;
+      }
+
+      // Shed load before allocating timers and promises. The reply is
+      // ephemeral, so a spike does not leave public error messages behind.
+      if (activeInteractions >= MAX_ACTIVE_INTERACTIONS) {
+        if (interaction.isRepliable?.() && busyReplies < MAX_BUSY_REPLIES) {
+          busyReplies += 1;
+          interaction.reply({
+            content: 'The bot is handling a very large number of users right now. Please try again in a few seconds.',
+            flags: EPHEMERAL,
+          }).catch(() => {}).finally(() => { busyReplies = Math.max(0, busyReplies - 1); });
+        }
+        return;
+      }
+
+      activeInteractions += 1;
       // Answer within Discord's three-second window even if the Aternos calls
       // inside the handler take longer. A second acknowledgement later comes
       // back as 40060, which defer() treats as success.
@@ -1867,7 +2015,10 @@ class BotManager {
       ackGuard.unref?.();
       this.handleInteraction(interaction)
         .catch((err) => console.error('[bot] interaction error:', err))
-        .finally(() => clearTimeout(ackGuard));
+        .finally(() => {
+          clearTimeout(ackGuard);
+          activeInteractions = Math.max(0, activeInteractions - 1);
+        });
     });
     client.on('error', (err) => console.error('[bot] client error:', err.message));
     client.on('shardError', (err) => console.warn('[bot] shard error:', err.message));
@@ -2130,6 +2281,12 @@ class BotManager {
     const link = await this.requireLink(interaction);
     if (!link) return;
     const status = await getLinkStatus(link, { force: true });
+    if (status.errorCode === 'BUSY') {
+      return this.reply(interaction, { embeds: [new EmbedBuilder()
+        .setColor(0xf59e0b)
+        .setTitle('⏳ Bot Busy')
+        .setDescription('Lots of users are checking servers right now. Please try again in a few seconds.')] });
+    }
     await syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
     const embed = statusEmbed(link, status, interaction.guildId);
     const row = new ActionRowBuilder().addComponents(
@@ -2156,6 +2313,12 @@ class BotManager {
     const link = await this.requireLink(interaction);
     if (!link) return;
     const status = await getLinkStatus(link, { force: true });
+    if (status.errorCode === 'BUSY') {
+      return this.reply(interaction, { embeds: [new EmbedBuilder()
+        .setColor(0xf59e0b)
+        .setTitle('⏳ Bot Busy')
+        .setDescription('Lots of users are checking servers right now. Please try again in a few seconds.')] });
+    }
     const transition = {
       starting: { color: 0xf59e0b, title: '⏳ Server is Starting', text: 'currently booting up. Players can join after the world finishes loading.' },
       preparing: { color: 0xf59e0b, title: '⏳ Server is Preparing', text: 'currently preparing to start. Give it a moment, then check again.' },
@@ -2243,6 +2406,14 @@ function startHealthServer() {
         memory: {
           rssMb: Math.round(memory.rss / 1048576),
           heapUsedMb: Math.round(memory.heapUsed / 1048576),
+        },
+        load: {
+          activeInteractions,
+          maxInteractions: MAX_ACTIVE_INTERACTIONS,
+          aternosActive: activeAternosRequests,
+          aternosQueued: aternosWaiters.length,
+          headQueue: headEmojiQueueDepth,
+          busyReplies,
         },
       }));
       return;

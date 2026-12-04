@@ -21,10 +21,10 @@ import zlib from 'node:zlib';
    • works on Railway, Render, Replit, Pella and other Node.js hosts;
    • exposes /health on $SERVER_PORT (or $PORT) so web hosts stay happy.
 
-   Aternos note: Aternos protects its pages with Cloudflare. This bot uses
-   curl-impersonate-chrome automatically when the host provides it, and falls
-   back to plain HTTPS otherwise. If Aternos blocks the host IP, run the bot on
-   a VPS or a host that allows that binary.
+   Aternos note: Aternos protects its pages with Cloudflare. This bot uses the
+   wreq-js Chrome TLS fingerprint automatically, falls back to curl-impersonate
+   when it is installed, then to plain HTTPS. If Aternos blocks the host IP, run
+   the bot on a VPS or another network.
    ========================================================================== */
 
 import {
@@ -177,7 +177,7 @@ function curlBinary() {
     found = String(which.stdout || '').trim().split('\n')[0] || '';
   }
   curlBinCache = found;
-  if (!found) console.warn('[aternos] curl-impersonate-chrome not found; using plain HTTPS. Some Aternos requests may be blocked by Cloudflare.');
+  if (!found) console.warn('[aternos] curl-impersonate-chrome not found; wreq-js or plain HTTPS will be used.');
   return found;
 }
 
@@ -238,6 +238,47 @@ function runCurl(url, cookies, headers = {}, timeoutMs = 9000) {
   }));
 }
 
+let wreqModule;
+let wreqUnavailable = false;
+async function loadWreq() {
+  if (wreqModule) return wreqModule;
+  if (wreqUnavailable) return null;
+  try {
+    wreqModule = await import('wreq-js');
+    console.log('[aternos] browser TLS client ready (wreq-js).');
+    return wreqModule;
+  } catch (err) {
+    wreqUnavailable = true;
+    console.warn('[aternos] wreq-js unavailable; trying curl-impersonate or plain HTTPS:', err.code || err.message);
+    return null;
+  }
+}
+
+async function runWreq(url, cookies, headers = {}, timeoutMs = 9000) {
+  const wreq = await loadWreq();
+  if (!wreq) return null;
+  try {
+    const res = await wreq.fetch(url, {
+      browser: 'chrome',
+      os: 'windows',
+      timeout: Math.max(2000, timeoutMs),
+      redirect: 'follow',
+      maxResponseSize: 2_500_000,
+      headers: {
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Cookie': cookies.join('; '),
+        'Cache-Control': 'no-cache',
+        ...headers,
+      },
+    });
+    return { body: await res.text(), status: res.status, finalUrl: res.url };
+  } catch (err) {
+    console.warn('[aternos] browser-TLS request failed:', err.code || err.message);
+    return null;
+  }
+}
+
 async function runFetch(url, cookies, headers = {}, timeoutMs = 9000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -263,11 +304,23 @@ async function runFetch(url, cookies, headers = {}, timeoutMs = 9000) {
 }
 
 async function request(url, cookies, headers = {}, timeoutMs = 9000) {
+  // A real browser TLS/HTTP2 fingerprint passes Aternos' Cloudflare checks on
+  // most hosts. curl-impersonate is still honoured when it is installed, and
+  // plain fetch is the last resort.
+  const browserTls = await runWreq(url, cookies, headers, timeoutMs);
+  if (browserTls?.body && browserTls.status >= 200 && browserTls.status < 400 && !isChallenge(browserTls.body)) return browserTls;
+
+  let curlBody = '';
   if (curlBinary()) {
-    const body = await runCurl(url, cookies, headers, timeoutMs);
-    if (body) return { body, status: 200, finalUrl: url };
+    curlBody = await runCurl(url, cookies, headers, timeoutMs);
+    if (curlBody && !isChallenge(curlBody)) return { body: curlBody, status: 200, finalUrl: url };
   }
-  return runFetch(url, cookies, headers, timeoutMs);
+
+  const plain = await runFetch(url, cookies, headers, timeoutMs);
+  if (plain.body && !isChallenge(plain.body)) return plain;
+  if (browserTls?.body) return browserTls;
+  if (curlBody) return { body: curlBody, status: 200, finalUrl: url };
+  return plain;
 }
 
 function normalizeSession(raw) {
@@ -526,7 +579,7 @@ class AternosClient {
     const html = res.body || '';
     if (isLoginPage(html)) throw new AternosError('INVALID_SESSION', 'Aternos session expired or invalid. Please re-link with a fresh ATERNOS_SESSION cookie.');
     if (isChallenge(html)) throw new AternosError('RATE_LIMITED', 'Aternos is rate-limiting requests. Wait a minute and try again.', true);
-    if (!html) throw new AternosError('EMPTY_RESPONSE', 'Aternos did not respond. This host may be blocked by Cloudflare; try again or use a host with curl-impersonate-chrome.', true);
+    if (!html) throw new AternosError('EMPTY_RESPONSE', 'Aternos did not respond. This host may be blocked by Cloudflare; try again or use a different host/network.', true);
     const lastStatus = extractLastStatus(html);
     if (!lastStatus) throw new AternosError('PARSE_ERROR', 'Could not read the server page. The session may be invalid.', true);
     const state = pageToState(html, lastStatus);
@@ -1200,7 +1253,7 @@ function errorEmbed(message) {
 function friendlyError(err) {
   if (err instanceof AternosError) {
     if (err.code === 'INVALID_SESSION') return 'Your Aternos session expired. Run `/configure` again with a fresh `ATERNOS_SESSION` cookie.';
-    if (err.code === 'RATE_LIMITED') return 'Aternos is rate limiting this host right now. Please try again in a minute, or use a host that allows `curl-impersonate-chrome`.';
+    if (err.code === 'RATE_LIMITED') return 'Aternos is rate limiting this host right now. Please try again in a minute, or use a different host/network.';
     if (err.code === 'NO_TOKEN') return 'Aternos did not provide an authorization token. Re-link your server with `/configure`.';
     return err.message;
   }
@@ -1774,7 +1827,7 @@ class BotManager {
         { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
         { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. The chosen server replaces the previous link.' },
         { name: 'Memory-only edition', value: 'This public bot has no database. Links and cookies are kept in RAM and disappear when the bot restarts; run `/configure` again after a restart.' },
-        { name: 'Hosting note', value: 'Aternos can block datacenter IPs. If `/configure` says Aternos is rate limiting, use a VPS or a host that allows `curl-impersonate-chrome`.' },
+        { name: 'Hosting note', value: 'Aternos can block datacenter IPs. The bot uses a browser TLS fingerprint automatically; if `/configure` still says Aternos is rate limiting, use a VPS or a different network.' },
       )
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });

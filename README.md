@@ -62,7 +62,7 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 ## Hosting
 
 - **Memory only.** A restart wipes every link and session. Everyone runs `/configure` again. Annoying, but there is nothing to provision.
-- **Cloudflare.** Aternos blocks a lot of datacenter IPs. The bot tries `curl-impersonate-chrome`, then normal `fetch`. If both get challenged, use a VPS or another network. It will say the session could not be verified instead of lying.
+- **Cloudflare.** Aternos blocks a lot of datacenter IPs. The bot uses `wreq-js` for a real Chrome TLS/HTTP2 fingerprint, then `curl-impersonate-chrome` if installed, then normal `fetch`. If every transport gets challenged, use a VPS or another network. It will say the session could not be verified instead of lying.
 - **One instance per token.** Two copies will reconnect and fight over slash commands.
 - **Health check.** `GET /health` on `$SERVER_PORT`, falling back to `$PORT` and then `3000`, for Render, Railway, Replit, Pella, and similar hosts. Start command: `npm start`.
 - **Entry file.** `npm start` runs `index.js`, which hands off to `bot.js`. Running `node bot.js` directly still works, so a panel locked to either name is fine.
@@ -75,7 +75,7 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 | `SERVER_PORT` | none | Health server port. Preferred because some panels route the public URL here. |
 | `PORT` | `3000` | Fallback health server port when `SERVER_PORT` is not set. |
 | `BOT_PRESENCE` | `Aternos servers • /configure` | Custom status. |
-| `CURL_IMPERSONATE_BIN` | auto | Path to `curl-impersonate-chrome`. |
+| `CURL_IMPERSONATE_BIN` | auto | Optional path to `curl-impersonate-chrome`. `wreq-js` is used first and needs no external binary. |
 
 ## When it breaks
 

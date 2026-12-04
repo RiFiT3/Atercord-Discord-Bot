@@ -31,5 +31,8 @@
   "homepage": "https://github.com/RiFiT3/APEXION-Discord-Bot#readme",
   "dependencies": {
     "discord.js": "^14.28.1"
+  },
+  "optionalDependencies": {
+    "wreq-js": "^3.3.0"
   }
 }

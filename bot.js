@@ -1713,6 +1713,21 @@ function playerLines(names, guildId = null) {
   return unique.map((name) => (headEmoji(name, guildId) ? `${headEmoji(name, guildId)} ${name}` : `👤 ${name}`));
 }
 
+// Last-resort face rendering for servers where neither application nor guild
+// emoji upload is allowed. Discord renders an embed author icon without any
+// bot permission or file upload, so the face still appears beside the name.
+function headCardEmbeds(names, guildId = null) {
+  const missing = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))]
+    .filter((name) => !headEmoji(name, guildId))
+    .slice(0, 9);
+  return missing.map((name) => new EmbedBuilder()
+    .setColor(0x2b2d31)
+    .setAuthor({
+      name,
+      iconURL: `https://mc-heads.net/avatar/${encodeURIComponent(name)}/64`,
+    }));
+}
+
 // ---------------------------------------------------------------------------
 // Slash commands
 // ---------------------------------------------------------------------------
@@ -2023,7 +2038,8 @@ class BotManager {
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
     );
-    return this.reply(interaction, { embeds: [embed], components: [row] });
+    const headCards = headCardEmbeds(status.players?.list || [], interaction.guildId);
+    return this.reply(interaction, { embeds: [embed, ...headCards], components: [row] });
   }
 
   async handleCopyAddress(interaction) {
@@ -2077,7 +2093,8 @@ class BotManager {
       .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
       .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
       .setTimestamp();
-    return this.reply(interaction, { embeds: [embed] });
+    const headCards = headCardEmbeds(list, interaction.guildId);
+    return this.reply(interaction, { embeds: [embed, ...headCards] });
   }
 
   async cmdUnlink(interaction) {

@@ -1303,7 +1303,12 @@ async function computeStatus(link) {
 async function getLinkStatus(link, { force = false } = {}) {
   const cached = statusCache.get(link.id);
   if (!force && cached && Date.now() - cached.at < STATUS_TTL) return cached.value;
-  if (statusInflight.has(link.id)) return statusInflight.get(link.id);
+  if (statusInflight.has(link.id)) {
+    if (!force) return statusInflight.get(link.id);
+    // A forced check must not reuse a request that started before /start or
+    // /stop. Let the old request finish, then run a genuinely fresh check.
+    await statusInflight.get(link.id).catch(() => {});
+  }
   const promise = computeStatus(link)
     .catch((err) => ({ status: 'unknown', online: false, reachable: false, label: 'Unknown', players: { online: 0, max: 0, list: [] }, checkedAt: Date.now(), error: err.message, errorCode: err.code || '' }))
     .then((value) => {

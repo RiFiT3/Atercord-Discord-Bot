@@ -45,7 +45,7 @@ Global commands can take a few minutes to show up the first time.
 
 ### Token
 
-There is a marked block near the top of `bot.js`. Paste the token into `INLINE_BOT_TOKEN`, or leave the placeholder and set `DISCORD_TOKEN`. `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, and `BOT_TOKEN` are all accepted, and the environment value wins.
+There is a big square near the top of `bot.js`. Paste the token into `INLINE_BOT_TOKEN`. If that box is left as the placeholder, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, or `BOT_TOKEN` is used instead.
 
 Do not commit the token, paste it in an issue, or send it to strangers.
 
@@ -71,7 +71,7 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DISCORD_TOKEN` | none | Bot token. Overrides the inline value. `DISCORD_BOT_TOKEN` and `BOT_TOKEN` also work. |
+| `DISCORD_TOKEN` | none | Fallback bot token when the square in `bot.js` is left as the placeholder. `DISCORD_BOT_TOKEN` and `BOT_TOKEN` also work. |
 | `SERVER_PORT` | none | Health server port. Preferred because some panels route the public URL here. |
 | `PORT` | `3000` | Fallback health server port when `SERVER_PORT` is not set. |
 | `BOT_PRESENCE` | `Aternos servers • /configure` | Custom status. |
@@ -87,7 +87,9 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 
 ## Security
 
-The bot token and Aternos cookie are credentials. Keep them out of git, screenshots, and issue reports. The files in this repo contain placeholders only.
+The bot token and Aternos cookie are credentials. Keep them out of screenshots and issue reports.
+
+> **Private test copy:** a live bot token is currently filled into the square in `bot.js`. Do not share, fork, or make this repository public while that token is there. Before publishing, remove the token, replace it with `PASTE_YOUR_DISCORD_BOT_TOKEN_HERE`, and reset the token in the Discord Developer Portal.
 
 ## License
 

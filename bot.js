@@ -40,25 +40,21 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
-/* ============================================================================
-   EDIT YOUR BOT TOKEN HERE
-   ----------------------------------------------------------------------------
-   Paste the token from https://discord.com/developers/applications
-   (Bot → Reset Token → Copy) between the quotes below.
-
-   Keep this file private if you paste a real token. Anyone with the token can
-   control your bot. The placeholder below is not a real token.
-   ========================================================================== */
-// Paste the token here if you are not using an environment variable. Leave it
-// as the placeholder to use DISCORD_TOKEN from the hosting panel instead.
-const INLINE_BOT_TOKEN = 'PASTE_YOUR_DISCORD_BOT_TOKEN_HERE';
+/* ╔══════════════════════════════════════════════════════════════════════════╗
+   ║                                                                          ║
+   ║           >>>  PASTE YOUR DISCORD BOT TOKEN ON THE LINE BELOW  <<<       ║
+   ║                                                                          ║
+   ║                PRIVATE TEST COPY — THE TOKEN IS FILLED IN                ║
+   ║                                                                          ║
+   ╚══════════════════════════════════════════════════════════════════════════╝ */
+const INLINE_BOT_TOKEN = 'REDACTED_DISCORD_TOKEN'; // <-- your bot token
 const TOKEN_PLACEHOLDER_RE = /^(?:PASTE_YOUR_DISCORD_BOT_TOKEN_HERE|<your real token>)$/;
 
 const ENV_BOT_TOKEN = (process.env.DISCORD_TOKEN || process.env.DISCORD_BOT_TOKEN || process.env.BOT_TOKEN || '').trim();
 const INLINE_TOKEN = INLINE_BOT_TOKEN.trim();
 // Compare against a literal pattern, never against the editable constant, so
-// pasting a real token cannot make the bot delete its own fallback.
-const BOT_TOKEN = ENV_BOT_TOKEN || (TOKEN_PLACEHOLDER_RE.test(INLINE_TOKEN) ? '' : INLINE_TOKEN);
+// pasting a real token cannot make the bot reject its own value.
+const BOT_TOKEN = (TOKEN_PLACEHOLDER_RE.test(INLINE_TOKEN) ? '' : INLINE_TOKEN) || ENV_BOT_TOKEN;
 
 const PRESENCE = process.env.BOT_PRESENCE || 'Aternos servers • /configure';
 // Some panels expose the public route as SERVER_PORT while PORT stays at 3000.

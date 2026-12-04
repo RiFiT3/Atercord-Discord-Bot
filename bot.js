@@ -111,10 +111,36 @@ function formatMotd(value) {
 }
 
 const STATUS_WORDS = /^(?:online|offline|starting|stopping|restarting|loading|preparing|saving|in queue|queued|unknown|sleeping|crashed|session expired)$/i;
+const STATUS_BADGE = /[●•○◌◦◍◎◉◯⬤⚫⚪🟢🟡🔴🟠🔵🟣⏳⌛]\s*(?:online|offline|starting|stopping|restarting|loading|preparing|saving|in queue|queued|unknown|sleeping|crashed|session expired)\s*[.…]*/giu;
+const STATUS_SYMBOLS = /^[\s●•○◌◦◍◎◉◯⬤⚫⚪]+/u;
+// Aternos sometimes puts its coloured status badge ("● Online",
+// "○ Loading..") into the version or software slot. The badge is not a
+// version, so remove it and keep any real text around it.
+function stripStatusBadge(value) {
+  return stripMinecraftFormatting(value)
+    .replace(STATUS_BADGE, ' ')
+    .replace(STATUS_SYMBOLS, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 function cleanVersion(value) {
-  const clean = stripMinecraftFormatting(value).replace(/^[●•\u25cf\u25aa\s]+/, '').trim();
+  const clean = stripStatusBadge(value);
   if (!clean || STATUS_WORDS.test(clean.replace(/[.\s]+$/, '').trim())) return '';
   return clean;
+}
+function cleanSoftware(value) {
+  const clean = stripStatusBadge(value);
+  if (!clean || STATUS_WORDS.test(clean.replace(/[.\s]+$/, '').trim())) return '';
+  return clean;
+}
+// Aternos sometimes combines the software and version into one label. Keep
+// them separate so a later real version does not get printed twice.
+function splitSoftwareVersion(software, version) {
+  const cleanSw = cleanSoftware(software);
+  const cleanVer = cleanVersion(version);
+  const match = cleanSw.match(/^([A-Za-z][A-Za-z0-9 +._-]*?)\s+(\d[\d.\w() -]*)$/);
+  if (!match) return { software: cleanSw, version: cleanVer };
+  return { software: match[1].trim(), version: cleanVer || cleanVersion(match[2]) };
 }
 
 function decodeEntities(value) {
@@ -559,10 +585,13 @@ function parseServerCards(html) {
     if (servers.some((s) => s.serverAddress === serverAddress || (id && s.serverCookie === id))) continue;
     const sw = body.match(/class="[^"]*server-software-name[^"]*"[^>]*>([\s\S]*?)<\/(?:div|span)>/i);
     const ver = body.match(/class="[^"]*server-software-version[^"]*"[^>]*>([\s\S]*?)<\/(?:div|span)>/i);
-    const softwareLabel = sw ? decodeLabel(sw[1]) : '';
+    const softwareLabel = cleanSoftware(sw ? decodeLabel(sw[1]) : '');
     const split = softwareLabel.match(/^([A-Za-z][A-Za-z0-9 +._-]*?)\s+(\d[\d.\w() -]*)$/);
     const software = split ? split[1].trim() : softwareLabel;
-    const version = cleanVersion(ver ? decodeLabel(ver[1]) : (split ? split[2].trim() : ''));
+    // Aternos replaces the version pill with "○ Loading.." while booting.
+    // The real version is often still in the combined software label, so do
+    // not let the badge hide it.
+    const version = cleanVersion(ver ? decodeLabel(ver[1]) : '') || cleanVersion(split ? split[2].trim() : '');
     const portMatch = body.match(/\.aternos\.me:(\d{4,5})\b/i) || attributes.match(/\.aternos\.me:(\d{4,5})\b/i) || body.match(/id="port"[^>]*>\s*(\d{4,5})/i);
     const badge = body.match(/statusplayerbadge[^"]*"[^>]*>\s*(\d+)\s*\/\s*(\d+)/i);
     const status = mapStatus(null, attributes + body);
@@ -591,13 +620,17 @@ function pageToState(html, lastStatus) {
   }
   const mapped = mapStatus(lastStatus, html);
   const port = Number(lastStatus.port) || 25565;
+  const parsedSoftware = splitSoftwareVersion(
+    decodeLabel(lastStatus.software || ''),
+    decodeLabel(lastStatus.version || ''),
+  );
   return {
     status: mapped.status,
     rawStatus: mapped.rawStatus,
     playersOnline: Number(lastStatus.players) || 0,
     maxPlayers: Number(lastStatus.slots) || 20,
-    software: decodeLabel(lastStatus.software || ''),
-    version: decodeLabel(lastStatus.version || ''),
+    software: parsedSoftware.software,
+    version: parsedSoftware.version,
     motd: formatMotd(decodeLabel(lastStatus.motd || '')),
     serverIp: lastStatus.ip || '',
     serverPort: port,
@@ -1225,7 +1258,8 @@ async function computeStatus(link) {
 
   if (aternosState) {
     if (discoveredPort && String(discoveredPort) !== String(link.port || '')) link.port = String(discoveredPort);
-    if (aternosState.software) link.software = aternosState.software;
+    const nextSoftware = cleanSoftware(aternosState.software);
+    if (nextSoftware) link.software = nextSoftware;
     const nextVersion = cleanVersion(aternosState.version);
     if (nextVersion) link.version = nextVersion;
     if (aternosState.name && !link.displayAddress) {
@@ -1281,7 +1315,7 @@ async function computeStatus(link) {
     serverPort: Number(aternosState?.serverPort) || Number(link.port) || 25565,
     serverIp: aternosState?.serverIp || link.serverAddress,
     dynip: aternosState?.dynip || '',
-    software: stripMinecraftFormatting(aternosState?.software) || stripMinecraftFormatting(link.software) || '',
+    software: cleanSoftware(aternosState?.software) || cleanSoftware(link.software) || '',
     version: cleanVersion(live?.version) || cleanVersion(aternosState?.version) || cleanVersion(link.version) || '',
     motd: formatMotd(live?.motd || aternosState?.motd || ''),
     countdown: aternosState?.countdown ?? null,
@@ -1346,7 +1380,7 @@ function statusLabel(status, raw) {
   return `🔴 ${raw || 'Offline'}`;
 }
 
-function statusEmbed(link, status) {
+function statusEmbed(link, status, guildId = null) {
   const address = displayAddress(link);
   const embed = new EmbedBuilder()
     .setColor(statusColor(status.status))
@@ -1364,7 +1398,7 @@ function statusEmbed(link, status) {
   if (status.software || status.version) embed.addFields({ name: 'Software', value: `${status.software || 'Java'} ${status.version || ''}`.trim(), inline: true });
   if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
   if (status.online && status.players?.list?.length) {
-    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list).join('\n').slice(0, 1000) });
+    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list, guildId).join('\n').slice(0, 1000) });
   }
   if (status.motd) embed.addFields({ name: 'MOTD', value: status.motd.slice(0, 1000) });
   embed.setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` });
@@ -1408,6 +1442,13 @@ function friendlyError(err) {
 // emoji. Uploaded faces are cached here after start-up: headEmoji(name)
 // returns the `<:head_x:id>` token that sits inline before the player name.
 const headEmojis = new Map();
+// Guild emojis are a fallback for bots that cannot use application emojis.
+// Keys are "guildId:playername" because those tokens are guild-specific.
+const guildHeadEmojis = new Map();
+
+function guildHeadKey(guildId, name) {
+  return `${guildId}:${String(name || '').toLowerCase()}`;
+}
 
 function emojiTokenName(name) {
   // Discord emoji names are 2-32 word characters, so the hash keeps them unique.
@@ -1415,31 +1456,37 @@ function emojiTokenName(name) {
   return `hd5_${createHash('sha1').update(String(name).toLowerCase()).digest('hex').slice(0, 10)}_${safe}`;
 }
 
-function headEmoji(name) {
-  return headEmojis.get(String(name || '').toLowerCase()) || '';
+function headEmoji(name, guildId = null) {
+  const key = String(name || '').toLowerCase();
+  return headEmojis.get(key)
+    || (guildId ? guildHeadEmojis.get(guildHeadKey(guildId, key)) : '')
+    || '';
 }
 
 // Uploads (or reuses) one application emoji per skin and returns their ids.
 let headEmojiQueue = Promise.resolve();
 
-async function syncHeadEmojis(client, names, token = '') {
+async function syncHeadEmojis(client, names, token = '', guild = null) {
   if (token) client.rest.setToken(token);
-  const run = headEmojiQueue.then(() => syncHeadEmojisInner(client, names));
+  const run = headEmojiQueue.then(() => syncHeadEmojisInner(client, names, guild));
   headEmojiQueue = run.catch(() => {});
   return run;
 }
 
-async function syncHeadEmojisInner(client, names) {
-  const unique = [...new Set(names.map((n) => String(n || '').trim()).filter(Boolean))].slice(0, 10);
-  if (!unique.length || !client?.application) return { created: 0 };
-  const missing = unique.filter((name) => !headEmojis.has(name.toLowerCase()));
+async function syncHeadEmojisInner(client, names, guild = null) {
+  const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
+  if (!unique.length) return { created: 0 };
+  const missing = unique.filter((name) => !headEmoji(name, guild?.id));
   if (!missing.length) return { created: 0 };
-  const existing = await client.application.emojis.fetch().catch((err) => {
-    console.warn(`[bot] could not read application emojis: ${err?.code || err?.message}`);
-    return null;
-  });
-  if (!existing) return { created: 0 };
-  for (const emoji of [...existing.values()]) {
+  const app = client?.application;
+  let existing = null;
+  if (app?.emojis) {
+    existing = await app.emojis.fetch().catch((err) => {
+      console.warn(`[bot] could not read application emojis: ${err?.code || err?.message}`);
+      return null;
+    });
+  }
+  if (existing) for (const emoji of [...existing.values()]) {
     if (!/^(head_|hd2_|hd3_|hd4_)/.test(emoji.name)) continue;
     try {
       await emoji.delete();
@@ -1470,8 +1517,9 @@ async function syncHeadEmojisInner(client, names) {
   // discord.js creates one application emoji per call, so upload sequentially
   // and let its REST handler deal with rate limits.
   for (const name of usable) {
+    if (!app?.emojis?.create) break;
     try {
-      const emoji = await client.application.emojis.create({
+      const emoji = await app.emojis.create({
         attachment: toDataUri(images[missing.indexOf(name)]),
         name: emojiTokenName(name),
       });
@@ -1480,6 +1528,33 @@ async function syncHeadEmojisInner(client, names) {
       created += 1;
     } catch (err) {
       console.warn(`[bot] could not upload ${name} face:`, err?.message || err);
+    }
+  }
+  // Some applications cannot create application emojis (the endpoint is
+  // unavailable or the app is not eligible). A guild emoji still gives the
+  // face a visible, inline image in the server where the command was used.
+  if (guild?.emojis?.create) {
+    for (const name of usable) {
+      if (headEmoji(name, guild.id)) continue;
+      const tokenName = emojiTokenName(name);
+      let emoji = guild.emojis.cache?.find?.((e) => e.name === tokenName) || null;
+      if (!emoji) {
+        try {
+          emoji = await guild.emojis.create({
+            attachment: toDataUri(images[missing.indexOf(name)]),
+            name: tokenName,
+            reason: 'Player skin head for /players',
+          });
+        } catch (err) {
+          if (![30008, 50013].includes(err?.code)) {
+            console.warn(`[bot] could not upload guild head for ${name}:`, err?.message || err);
+          }
+        }
+      }
+      if (emoji) {
+        guildHeadEmojis.set(guildHeadKey(guild.id, name), `<:${emoji.name}:${emoji.id}>`);
+        created += 1;
+      }
     }
   }
   if (created) console.log(`[bot] uploaded ${created} player face emoji`);
@@ -1610,23 +1685,32 @@ function paeth(a, b, c) {
 }
 
 async function downloadHead(name) {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(`https://mc-heads.net/avatar/${encodeURIComponent(name)}/32`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const buffer = Buffer.from(await res.arrayBuffer());
-    return buffer.length > 200 ? (roundPng(buffer) || buffer) : null;
-  } catch {
-    return null;
+  const encoded = encodeURIComponent(name);
+  const sources = [
+    `https://mc-heads.net/avatar/${encoded}/32`,
+    `https://minotar.net/helm/${encoded}/32.png`,
+    `https://mc-heads.net/head/${encoded}/32`,
+  ];
+  for (const url of sources) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.length > 200) return roundPng(buffer) || buffer;
+    } catch {
+      // Try the next skin host.
+    }
   }
+  return null;
 }
 
 // Player names on one line each, with the face emoji in front of the name.
-function playerLines(names) {
+function playerLines(names, guildId = null) {
   const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
-  return unique.map((name) => (headEmoji(name) ? `${headEmoji(name)} ${name}` : `• ${name}`));
+  return unique.map((name) => (headEmoji(name, guildId) ? `${headEmoji(name, guildId)} ${name}` : `👤 ${name}`));
 }
 
 // ---------------------------------------------------------------------------
@@ -1643,7 +1727,7 @@ const commands = [
   new SlashCommandBuilder().setName('status').setDescription('Show the real status of your linked server'),
   new SlashCommandBuilder().setName('players').setDescription('Show players currently on your server'),
   new SlashCommandBuilder().setName('unlink').setDescription('Remove your linked server and stored session'),
-  new SlashCommandBuilder().setName('help').setDescription('Show Atercord commands and setup help'),
+  new SlashCommandBuilder().setName('help').setDescription('Show the bot\'s commands and setup help'),
 ].map((command) => command.toJSON());
 
 const PENDING_TTL = 10 * 60_000;
@@ -1934,8 +2018,8 @@ class BotManager {
     const link = await this.requireLink(interaction);
     if (!link) return;
     const status = await getLinkStatus(link, { force: true });
-    await syncHeadEmojis(this.client, status.players?.list || [], this.client.token).catch(() => {});
-    const embed = statusEmbed(link, status);
+    await syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
+    const embed = statusEmbed(link, status, interaction.guildId);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
     );
@@ -1986,11 +2070,11 @@ class BotManager {
           : `${editionAddress(displayAddress(link), { ...link, ...status })} is not online right now (${status.rawStatus || status.label}).`)] });
     }
     const list = status.players?.list || [];
-    await syncHeadEmojis(this.client, list, this.client.token).catch(() => {});
+    await syncHeadEmojis(this.client, list, this.client.token, interaction.guild).catch(() => {});
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
-      .setTitle(`👥 Players on ${displayAddress(link)}`)
-      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
+      .setTitle('👥 Players')
+      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
       .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });
@@ -2003,9 +2087,13 @@ class BotManager {
   }
 
   async cmdHelp(interaction) {
+    const botName = interaction.guild?.members?.me?.displayName
+      || interaction.client?.user?.displayName
+      || interaction.client?.user?.username
+      || 'Apexion';
     const embed = new EmbedBuilder()
       .setColor(0x6366f1)
-      .setTitle('Atercord — Help')
+      .setTitle(`${botName} — Help`)
       .setDescription('Control an Aternos Minecraft server from Discord.')
       .addFields(
         { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/unlink` `/help`' },

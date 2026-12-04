@@ -31,7 +31,7 @@ You need Node.js 20+, a Discord bot, and an Aternos account with a server.
 1. Create an application at https://discord.com/developers/applications and add a bot.
 2. Copy the token from **Bot → Reset Token**.
 3. Invite it with the `bot` and `applications.commands` scopes.
-4. Put the token in `bot.js`, or set `DISCORD_TOKEN` in the environment.
+4. Put the token in `INLINE_BOT_TOKEN` in `bot.js`, or set `DISCORD_TOKEN` in the environment.
 5. Run:
 
 ```bash
@@ -45,7 +45,7 @@ Global commands can take a few minutes to show up the first time.
 
 ### Token
 
-There is a marked block near the top of `bot.js`. Paste the token there, or leave the placeholder and set `DISCORD_TOKEN`. The environment variable wins.
+There is a marked block near the top of `bot.js`. Paste the token into `INLINE_BOT_TOKEN`, or leave the placeholder and set `DISCORD_TOKEN`. `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, and `BOT_TOKEN` are all accepted, and the environment value wins.
 
 Do not commit the token, paste it in an issue, or send it to strangers.
 
@@ -64,14 +64,16 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 - **Memory only.** A restart wipes every link and session. Everyone runs `/configure` again. Annoying, but there is nothing to provision.
 - **Cloudflare.** Aternos blocks a lot of datacenter IPs. The bot tries `curl-impersonate-chrome`, then normal `fetch`. If both get challenged, use a VPS or another network. It will say the session could not be verified instead of lying.
 - **One instance per token.** Two copies will reconnect and fight over slash commands.
-- **Health check.** `GET /health` on `$PORT`, for Render, Railway, Replit, and similar hosts. Start command: `npm start`.
+- **Health check.** `GET /health` on `$SERVER_PORT`, falling back to `$PORT` and then `3000`, for Render, Railway, Replit, Pella, and similar hosts. Start command: `npm start`.
+- **Entry file.** `npm start` runs `index.js`, which hands off to `bot.js`. Running `node bot.js` directly still works, so a panel locked to either name is fine.
 
 ## Config
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DISCORD_TOKEN` | none | Bot token. Overrides the value in `bot.js`. |
-| `PORT` | `3000` | Health server port. Most hosts set this. |
+| `DISCORD_TOKEN` | none | Bot token. Overrides the inline value. `DISCORD_BOT_TOKEN` and `BOT_TOKEN` also work. |
+| `SERVER_PORT` | none | Health server port. Preferred because some panels route the public URL here. |
+| `PORT` | `3000` | Fallback health server port when `SERVER_PORT` is not set. |
 | `BOT_PRESENCE` | `Aternos servers • /configure` | Custom status. |
 | `CURL_IMPERSONATE_BIN` | auto | Path to `curl-impersonate-chrome`. |
 

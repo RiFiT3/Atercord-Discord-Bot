@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "description": "Discord slash commands for an Aternos Minecraft server.",
-  "main": "bot.js",
+  "main": "index.js",
   "scripts": {
-    "start": "node bot.js",
-    "check": "node --check bot.js"
+    "start": "node index.js",
+    "check": "node --check index.js && node --check bot.js"
   },
   "engines": {
     "node": ">=20"

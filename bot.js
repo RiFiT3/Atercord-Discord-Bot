@@ -8,8 +8,8 @@ import zlib from 'node:zlib';
 
    STEP 1 — SET YOUR BOT TOKEN
    Scroll down to the big "EDIT YOUR BOT TOKEN HERE" block and replace
-   PASTE_YOUR_DISCORD_BOT_TOKEN_HERE with your own bot token.
-   You can also set DISCORD_TOKEN in your hosting panel instead.
+   INLINE_BOT_TOKEN with your own bot token, or set DISCORD_TOKEN in your
+   hosting panel. Environment variables always win over the inline value.
 
    STEP 2 — RUN IT
    npm install
@@ -19,7 +19,7 @@ import zlib from 'node:zlib';
    • keeps all user links in memory (no MongoDB, no SQLite, no files);
    • has no web admin panel and no admin login;
    • works on Railway, Render, Replit, Pella and other Node.js hosts;
-   • exposes /health on $PORT so free web-service hosts stay happy.
+   • exposes /health on $SERVER_PORT (or $PORT) so web hosts stay happy.
 
    Aternos note: Aternos protects its pages with Cloudflare. This bot uses
    curl-impersonate-chrome automatically when the host provides it, and falls
@@ -49,11 +49,20 @@ import { pathToFileURL } from 'node:url';
    Keep this file private if you paste a real token. Anyone with the token can
    control your bot. The placeholder below is not a real token.
    ========================================================================== */
-const TOKEN_PLACEHOLDER = 'PASTE_YOUR_DISCORD_BOT_TOKEN_HERE';
-const BOT_TOKEN = (process.env.DISCORD_TOKEN || '').trim() || TOKEN_PLACEHOLDER;
+// Paste the token here if you are not using an environment variable. Leave it
+// as the placeholder to use DISCORD_TOKEN from the hosting panel instead.
+const INLINE_BOT_TOKEN = 'PASTE_YOUR_DISCORD_BOT_TOKEN_HERE';
+const TOKEN_PLACEHOLDER_RE = /^(?:PASTE_YOUR_DISCORD_BOT_TOKEN_HERE|<your real token>)$/;
+
+const ENV_BOT_TOKEN = (process.env.DISCORD_TOKEN || process.env.DISCORD_BOT_TOKEN || process.env.BOT_TOKEN || '').trim();
+const INLINE_TOKEN = INLINE_BOT_TOKEN.trim();
+// Compare against a literal pattern, never against the editable constant, so
+// pasting a real token cannot make the bot delete its own fallback.
+const BOT_TOKEN = ENV_BOT_TOKEN || (TOKEN_PLACEHOLDER_RE.test(INLINE_TOKEN) ? '' : INLINE_TOKEN);
 
 const PRESENCE = process.env.BOT_PRESENCE || 'Aternos servers • /configure';
-const PORT = Number(process.env.PORT) || 3000;
+// Some panels expose the public route as SERVER_PORT while PORT stays at 3000.
+const PORT = Number(process.env.SERVER_PORT) || Number(process.env.PORT) || 3000;
 const EPHEMERAL = MessageFlags.Ephemeral;
 
 const EDITION_FALLBACK = { java: '🟩', bedrock: '🟫' };
@@ -1798,10 +1807,10 @@ async function main() {
   console.log('  Aternos server control from Discord');
   console.log('============================================================\n');
 
-  if (!BOT_TOKEN || BOT_TOKEN === TOKEN_PLACEHOLDER) {
+  if (!BOT_TOKEN) {
     console.error('No Discord bot token configured.');
-    console.error('Open bot.js and edit the big EDIT YOUR BOT TOKEN HERE block,');
-    console.error("or set DISCORD_TOKEN in your hosting panel's environment variables.");
+    console.error('Set INLINE_BOT_TOKEN in bot.js, or add DISCORD_TOKEN');
+    console.error('(or DISCORD_BOT_TOKEN / BOT_TOKEN) to the hosting panel.');
     console.error('Then start the bot again.');
     process.exitCode = 1;
     return;
@@ -1834,6 +1843,6 @@ if (isMain) main();
 export {
   AternosError, aternos, canonicalAddress, cleanMotd, cleanPlayerName, cleanVersion,
   copyAddress, displayAddress, editionAddress, extractLastStatus, formatAddress,
-  formatMotd, getLinkStatus, mapStatus, normalizeServerCookie, normalizeSession,
+  formatMotd, getLinkStatus, main, mapStatus, normalizeServerCookie, normalizeSession,
   parseServerCards, pingMinecraftServer, serverEdition, statusEmbed, stripMinecraftFormatting,
 };

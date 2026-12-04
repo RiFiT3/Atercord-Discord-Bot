@@ -412,30 +412,56 @@ function mapStatus(lastStatus, html = '') {
   const code = statusValue === undefined || statusValue === null || statusValue === '' ? NaN : Number(statusValue);
   const label = decodeLabel(raw?.label || raw?.lang || '');
   const lower = label.toLowerCase();
-  if (code === 1) return { status: 'online', rawStatus: label || 'Online' };
-  if (code === 2) return { status: 'starting', rawStatus: label || 'Starting ...' };
-  if (code === 3) return { status: 'stopping', rawStatus: label || 'Stopping ...' };
-  if (code === 4) return { status: 'restarting', rawStatus: label || 'Restarting ...' };
-  if (code === 5) return { status: 'saving', rawStatus: label || 'Saving ...' };
-  if (code === 6) return { status: 'loading', rawStatus: label || 'Loading ...' };
-  if (code === 7) return { status: 'crashed', rawStatus: label || 'Crashed' };
-  if (code === 8 || lower.includes('queue') || lower.includes('waiting')) return { status: 'queue', rawStatus: label || 'In Queue' };
-  if (code === 9 || code === 10 || lower.includes('preparing')) return { status: 'preparing', rawStatus: label || 'Preparing ...' };
-  if (!Number.isNaN(code)) return { status: 'offline', rawStatus: label || 'Offline' };
+  const classText = decodeLabel(raw?.class || '').toLowerCase();
+  const withLabel = (status, fallback) => ({ status, rawStatus: label || fallback });
+  const queueData = raw && (
+    raw.queue === true ||
+    (typeof raw.queue === 'string' && raw.queue.trim() !== '' && raw.queue !== '0') ||
+    (raw.queue && typeof raw.queue === 'object' && Object.keys(raw.queue).length > 0)
+  );
+
+  // Aternos sometimes keeps a stale numeric code while the visible label/class
+  // already says what is happening (for example code 3 while "Saving ...").
+  // The visible label wins first, then the status class. Stable "online" and
+  // "offline" labels do not override the numeric code, so a stale label cannot
+  // hide a real state change.
+  if (lower.includes('crash') || classText.includes('crash')) return withLabel('crashed', 'Crashed');
+  if (lower.includes('saving') || lower.includes('save world') || classText.includes('saving')) return withLabel('saving', 'Saving ...');
+  if (lower.includes('stopp') || classText.includes('stopp')) return withLabel('stopping', 'Stopping ...');
+  if (lower.includes('restart') || classText.includes('restart')) return withLabel('restarting', 'Restarting ...');
+  if (queueData || lower.includes('queue') || lower.includes('waiting') || classText.includes('queue')) return withLabel('queue', 'In Queue');
+  if (lower.includes('preparing') || lower.includes('prepare') || classText.includes('preparing')) return withLabel('preparing', 'Preparing ...');
+  if (lower.includes('starting') || lower.includes('booting') || classText.includes('starting')) return withLabel('starting', 'Starting ...');
+  if (lower.includes('loading') || lower.includes('load world') || classText.includes('loading')) return withLabel('loading', 'Loading ...');
+
+  if (code === 0) return withLabel('offline', 'Offline');
+  if (code === 1) return withLabel('online', 'Online');
+  if (code === 2) return withLabel('starting', 'Starting ...');
+  if (code === 3) return withLabel('stopping', 'Stopping ...');
+  if (code === 4) return withLabel('restarting', 'Restarting ...');
+  if (code === 5) return withLabel('saving', 'Saving ...');
+  if (code === 6) return withLabel('loading', 'Loading ...');
+  if (code === 7) return withLabel('crashed', 'Crashed');
+  if (code === 8) return withLabel('queue', 'In Queue');
+  if (code === 9 || code === 10) return withLabel('preparing', 'Preparing ...');
+
+  if (!Number.isNaN(code)) return withLabel('unknown', `Unknown status (${code})`);
   if (raw && lower) {
-    if (lower.includes('offline')) return { status: 'offline', rawStatus: label };
-    if (lower.includes('online')) return { status: 'online', rawStatus: label };
-    if (lower.includes('restart')) return { status: 'restarting', rawStatus: label };
-    if (lower.includes('start')) return { status: 'starting', rawStatus: label };
-    if (lower.includes('stop')) return { status: 'stopping', rawStatus: label };
-    if (lower.includes('load')) return { status: 'loading', rawStatus: label };
+    if (lower.includes('offline')) return withLabel('offline', 'Offline');
+    if (lower.includes('online')) return withLabel('online', 'Online');
   }
-  if (raw) return { status: 'unknown', rawStatus: label || 'Unknown' };
+  if (raw) return withLabel('unknown', 'Unknown');
+
   if (/status[\s-]online/i.test(html)) return { status: 'online', rawStatus: 'Online' };
+  if (/status[\s-]saving/i.test(html)) return { status: 'saving', rawStatus: 'Saving ...' };
+  if (/status[\s-]stopping/i.test(html)) return { status: 'stopping', rawStatus: 'Stopping ...' };
+  if (/status[\s-]restarting/i.test(html)) return { status: 'restarting', rawStatus: 'Restarting ...' };
+  if (/status[\s-]preparing/i.test(html)) return { status: 'preparing', rawStatus: 'Preparing ...' };
   if (/status[\s-]starting/i.test(html)) return { status: 'starting', rawStatus: 'Starting ...' };
+  if (/status[\s-]loading/i.test(html)) return { status: 'loading', rawStatus: 'Loading ...' };
   if (/status[\s-]queue/i.test(html)) return { status: 'queue', rawStatus: 'In Queue' };
   if (/status[\s-]offline/i.test(html)) return { status: 'offline', rawStatus: 'Offline' };
-  return { status: 'unknown', rawStatus: label || 'Unknown' };
+  return { status: 'unknown', rawStatus: 'Unknown' };
 }
 
 function extractBalancedObject(text, startIndex) {
@@ -1213,12 +1239,15 @@ async function computeStatus(link) {
   const aternosStatus = aternosState?.status || 'unknown';
   const aternosOnline = aternosStatus === 'online';
   let status = aternosStatus;
-  let online = aternosOnline || liveOnline;
-  if (liveOnline) status = 'online';
-  if (!online) {
-    if (aternosStatus === 'unknown' && aternosError) status = 'unknown';
-    if (aternosStatus === 'offline' && live && live.online === false) status = 'offline';
-  }
+
+  // Aternos is authoritative. A successful Minecraft ping must never turn a
+  // server that Aternos reports as offline/starting/stopping/saving into
+  // "online": a stale or fallback Minecraft response can briefly succeed while
+  // the server is still transitioning. A live ping is only used when Aternos
+  // gave us no usable status at all.
+  const liveCanConfirm = aternosStatus === 'unknown';
+  let online = aternosOnline || (liveCanConfirm && liveOnline);
+  if (liveCanConfirm && liveOnline) status = 'online';
   if (aternosStatus === 'crashed') status = 'crashed';
   const playersOnline = online ? Math.max(Number(live?.players?.online) || 0, Number(aternosState?.playersOnline) || 0) : 0;
   const maxPlayers = Number(live?.players?.max) || Number(aternosState?.maxPlayers) || 20;
@@ -1228,11 +1257,25 @@ async function computeStatus(link) {
     for (const name of aternosState?.playerList || []) if (name) list.add(name);
   }
 
+  const rawStateText = stripMinecraftFormatting(aternosState?.rawStatus);
+  // Do not repeat a stale "Online" badge while Aternos already reports a
+  // transition or an offline state. That was the source of /status saying
+  // "Online" once and "Offline" on the next check.
+  const staleOnlineText = !online && /online/i.test(rawStateText) && !/offline/i.test(rawStateText);
+  const effectiveRaw = staleOnlineText ? '' : rawStateText;
+  const statusFallback = online
+    ? 'Online'
+    : status === 'offline'
+      ? 'Offline'
+      : status === 'unknown'
+        ? (aternosError?.code === 'INVALID_SESSION' ? 'Session expired' : 'Unknown')
+        : humanStatus({ status }, live);
+
   const result = {
     status,
     online,
     reachable: Boolean(liveOnline),
-    rawStatus: stripMinecraftFormatting(aternosState?.rawStatus) || (online ? 'Online' : aternosStatus === 'unknown' ? 'Unknown' : aternosError?.code === 'INVALID_SESSION' ? 'Session expired' : 'Offline'),
+    rawStatus: effectiveRaw || statusFallback,
     label: stripMinecraftFormatting(online ? 'Online' : humanStatus({ status }, live)),
     players: { online: playersOnline, max: maxPlayers, list: [...list] },
     serverPort: Number(aternosState?.serverPort) || Number(link.port) || 25565,
@@ -1310,7 +1353,7 @@ function statusEmbed(link, status) {
           ? '🔑 The saved Aternos session expired. Run `/configure` with a fresh cookie.'
           : status.status === 'unknown'
             ? '❔ Status could not be verified right now. This is **not** a confirmed offline state.'
-            : `🔴 ${statusLabel(status.status, status.rawStatus).replace(/^[^\s]+\s/, '')}`
+            : statusLabel(status.status, status.rawStatus)
     )
     .addFields({ name: 'Players', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true });
   if (status.software || status.version) embed.addFields({ name: 'Software', value: `${status.software || 'Java'} ${status.version || ''}`.trim(), inline: true });
@@ -1698,11 +1741,36 @@ class BotManager {
     const previous = this.lastReplies.get(key);
     this.lastReplies.delete(key);
     if (!previous) return;
-    if (Date.now() - previous.at > 13 * 60_000) return;
+    // The interaction token is valid for 15 minutes. Try right up to the limit
+    // instead of giving up early; expired tokens are handled below.
+    if (Date.now() - previous.at > 14.5 * 60_000) return;
+
+    let webhookError = null;
+    if (previous.applicationId && previous.token && previous.messageId) {
+      try {
+        await interaction.client.rest.delete(`/webhooks/${previous.applicationId}/${previous.token}/messages/${previous.messageId}`, { auth: false });
+        return;
+      } catch (err) {
+        webhookError = err;
+        if (![10008, 10015, 50027].includes(err?.code)) {
+          console.warn('[bot] could not clear previous reply via webhook:', err?.code || err?.message);
+        }
+      }
+    }
+
+    // A public (non-ephemeral) bot reply can still be removed through the
+    // channel after its interaction token expired. Ephemeral messages return
+    // 10008 here, which is harmless and deliberately ignored.
     try {
-      await interaction.client.rest.delete(`/webhooks/${previous.applicationId}/${previous.token}/messages/${previous.messageId}`, { auth: false });
+      const channel = interaction.channel
+        || (previous.channelId && interaction.client?.channels?.fetch
+          ? await interaction.client.channels.fetch(previous.channelId).catch(() => null)
+          : null);
+      if (channel?.messages?.delete) await channel.messages.delete(previous.messageId);
     } catch (err) {
-      if (![10008, 10015, 50027].includes(err?.code)) console.warn('[bot] could not clear previous reply:', err?.code || err?.message);
+      if (!webhookError && ![10008, 10015, 50027].includes(err?.code)) {
+        console.warn('[bot] could not clear previous reply via channel:', err?.code || err?.message);
+      }
     }
   }
 
@@ -1713,6 +1781,7 @@ class BotManager {
       applicationId: interaction.applicationId,
       token: interaction.token,
       messageId,
+      channelId: interaction.channelId || null,
       at: Date.now(),
     });
     if (this.lastReplies.size > 2000) this.lastReplies.delete(this.lastReplies.keys().next().value);
@@ -1859,7 +1928,7 @@ class BotManager {
   async cmdStatus(interaction) {
     const link = await this.requireLink(interaction);
     if (!link) return;
-    const status = await getLinkStatus(link);
+    const status = await getLinkStatus(link, { force: true });
     await syncHeadEmojis(this.client, status.players?.list || [], this.client.token).catch(() => {});
     const embed = statusEmbed(link, status);
     const row = new ActionRowBuilder().addComponents(
@@ -1884,7 +1953,24 @@ class BotManager {
   async cmdPlayers(interaction) {
     const link = await this.requireLink(interaction);
     if (!link) return;
-    const status = await getLinkStatus(link);
+    const status = await getLinkStatus(link, { force: true });
+    const transition = {
+      starting: { color: 0xf59e0b, title: '⏳ Server is Starting', text: 'currently booting up. Players can join after the world finishes loading.' },
+      preparing: { color: 0xf59e0b, title: '⏳ Server is Preparing', text: 'currently preparing to start. Give it a moment, then check again.' },
+      loading: { color: 0xf59e0b, title: '⏳ Server is Loading', text: 'currently loading the world. Players can join once loading finishes.' },
+      queue: { color: 0xf59e0b, title: '⏳ Server is in Queue', text: 'waiting for an Aternos slot. It will start automatically.' },
+      stopping: { color: 0xf97316, title: '🟠 Server is Stopping', text: 'currently shutting down and saving world data.' },
+      saving: { color: 0xf97316, title: '🟠 Server is Saving', text: 'currently saving world data before shutting down.' },
+      restarting: { color: 0xf59e0b, title: '🔄 Server is Restarting', text: 'currently restarting. Check again in a moment.' },
+      crashed: { color: 0xef4444, title: '💥 Server Crashed', text: 'crashed. Use /start to recover it.' },
+    }[status.status];
+    if (!status.online && transition) {
+      const addr = editionAddress(displayAddress(link), { ...link, ...status });
+      return this.reply(interaction, { embeds: [new EmbedBuilder()
+        .setColor(transition.color)
+        .setTitle(transition.title)
+        .setDescription(`**${addr}** is ${transition.text}`)] });
+    }
     if (!status.online) {
       const unknown = status.status === 'unknown';
       return this.reply(interaction, { embeds: [new EmbedBuilder()

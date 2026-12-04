@@ -1147,7 +1147,7 @@ function statusEmbed(link, status) {
   const address = displayAddress(link);
   const embed = new EmbedBuilder()
     .setColor(statusColor(status.status))
-    .setTitle(`🎮 ${address}`)
+    .setTitle(`${EDITION_FALLBACK[serverEdition({ ...link, ...status })]} ${address}`)
     .setDescription(
       status.online
         ? `🟢 Online${status.reachable === false ? ' · Aternos connected, game ping blocked' : ''}`
@@ -1157,10 +1157,7 @@ function statusEmbed(link, status) {
             ? '❔ Status could not be verified right now. This is **not** a confirmed offline state.'
             : `🔴 ${statusLabel(status.status, status.rawStatus).replace(/^[^\s]+\s/, '')}`
     )
-    .addFields(
-      { name: 'Players', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true },
-      { name: 'Address', value: editionAddress(copyAddress(link, status), { ...link, ...status }), inline: true },
-    );
+    .addFields({ name: 'Players', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true });
   if (status.software || status.version) embed.addFields({ name: 'Software', value: `${status.software || 'Java'} ${status.version || ''}`.trim(), inline: true });
   if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
   if (status.online && status.players?.list?.length) {
@@ -1443,7 +1440,7 @@ const commands = [
   new SlashCommandBuilder().setName('status').setDescription('Show the real status of your linked server'),
   new SlashCommandBuilder().setName('players').setDescription('Show players currently on your server'),
   new SlashCommandBuilder().setName('unlink').setDescription('Remove your linked server and stored session'),
-  new SlashCommandBuilder().setName('help').setDescription('Show Apexion Discord commands and setup help'),
+  new SlashCommandBuilder().setName('help').setDescription('Show Atercord commands and setup help'),
 ].map((command) => command.toJSON());
 
 const PENDING_TTL = 10 * 60_000;
@@ -1646,7 +1643,6 @@ class BotManager {
       .setDescription(`${editionAddress(formatAddress(server.serverAddress, server.displayAddress), server)} is now linked to your Discord account.${replaced ? ' Your previous server link was replaced.' : ''}`)
       .addFields(
         { name: 'Software', value: `${server.software || 'Minecraft'} ${server.version || ''}`.trim(), inline: true },
-        { name: 'Address', value: editionAddress(formatAddress(link.serverAddress, link.displayAddress), server), inline: true },
         { name: 'Commands', value: '`/start` `/stop` `/restart` `/status` `/players`', inline: false },
       );
     return this.reply(interaction, { embeds: [embed], components: [] });
@@ -1699,7 +1695,6 @@ class BotManager {
       .setColor(colors[action])
       .setTitle(`${actionEmoji(action)} ${message.title}`)
       .setDescription(`${editionAddress(displayAddress(link), link)} is ${message.text}`)
-      .addFields({ name: 'Address', value: editionAddress(copyAddress(link), link), inline: true })
       .setFooter({ text: 'Use /status to follow progress.' })
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });
@@ -1726,7 +1721,8 @@ class BotManager {
     if (!link || String(link.discordId) !== String(interaction.user.id)) {
       return this.reply(interaction, { content: 'That server is not linked to your account.' });
     }
-    return this.reply(interaction, { content: 'Server address:\n' + '`'.repeat(3) + '\n' + copyAddress(link) + '\n' + '`'.repeat(3) });
+    await this.deletePreviousReply(interaction);
+    return this.reply(interaction, { content: `Server address: ${editionAddress(copyAddress(link), link)}` });
   }
 
   async cmdPlayers(interaction) {
@@ -1762,7 +1758,7 @@ class BotManager {
   async cmdHelp(interaction) {
     const embed = new EmbedBuilder()
       .setColor(0x6366f1)
-      .setTitle('Apexion Discord — Help')
+      .setTitle('Atercord — Help')
       .setDescription('Control an Aternos Minecraft server from Discord.')
       .addFields(
         { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/unlink` `/help`' },

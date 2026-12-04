@@ -49,7 +49,7 @@ There is a big box near the top of `bot.js`. Paste the token **anywhere inside t
 
 You can also put it on any line of `.env`, `token.txt`, `token`, or `bot-token.txt`, or set `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, or `BOT_TOKEN` in the hosting panel. The bot reads these only at startup and never writes the token to disk.
 
-Do not put a real token in a public copy, paste it in an issue, or send it to strangers. If a token was ever committed or pushed, reset it in the Discord Developer Portal; removing it from the latest commit does not remove it from git history.
+This private test copy has a token filled in inside the box. Keep the repository private; if it is ever made public, reset that token in the Discord Developer Portal immediately, because removing it from the latest commit does not remove it from git history. Never paste a token into a public issue or send it to strangers.
 
 ### Aternos cookie
 
@@ -100,7 +100,7 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 
 The bot token and Aternos cookie are credentials. Keep them out of screenshots and issue reports.
 
-> **Token safety:** the repository ships with `PASTE_YOUR_DISCORD_BOT_TOKEN_HERE`, not a live token. Never commit a real token. If one was ever committed or pushed, reset it immediately in the Discord Developer Portal; deleting the latest copy does not remove it from git history.
+> **Token safety:** this private test copy intentionally contains a token in the box. Keep the repository private. If it is ever made public, reset that token immediately in the Discord Developer Portal; deleting the latest copy does not remove it from git history.
 
 ## License
 

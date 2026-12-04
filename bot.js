@@ -41,13 +41,18 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
-/* ╔══════════════════════════════════════════════════════════════════════════╗
-   ║                                                                          ║
-   ║      >>>  PASTE YOUR DISCORD BOT TOKEN ANYWHERE IN THIS BOX  <<<        ║
-   ║                                                                          ║
-   ║   Any line, any position. Labels, quotes, and spaces are okay.           ║
-   ║                                                                          ║
-   ╚══════════════════════════════════════════════════════════════════════════╝ */
+/* +--------------------------------------------------------------------------+
+   |                                                                          |
+   |         >>>  PASTE YOUR DISCORD BOT TOKEN ON ANY LINE BELOW  <<<         |
+   |                                                                          |
+   |       Any line, any position. Labels, quotes, and spaces are fine.       |
+   |                                                                          |
+   |               PRIVATE TEST COPY - TOKEN IS FILLED IN BELOW               |
+   |                                                                          |
+   | REDACTED_DISCORD_TOKEN |
+   |                                                                          |
+   +--------------------------------------------------------------------------+
+   */
 const INLINE_BOT_TOKEN = 'PASTE_YOUR_DISCORD_BOT_TOKEN_HERE'; // optional exact slot
 const TOKEN_PLACEHOLDER_RE = /^(?:PASTE_YOUR_DISCORD_BOT_TOKEN_HERE|<your real token>)$/;
 // Accept a token pasted with labels, quotes, spaces, or extra text around it.

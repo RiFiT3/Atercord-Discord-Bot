@@ -30,7 +30,7 @@ import zlib from 'node:zlib';
 import {
   Client, GatewayIntentBits, SlashCommandBuilder, EmbedBuilder,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder,
-  StringSelectMenuOptionBuilder, MessageFlags,
+  StringSelectMenuOptionBuilder, MessageFlags, Options,
 } from 'discord.js';
 import net from 'node:net';
 import dns from 'node:dns/promises';
@@ -648,6 +648,19 @@ class AternosClient {
     this.locks = new Map();
   }
 
+  rememberToken(key, token) {
+    if (!token) return;
+    const now = Date.now();
+    for (const [name, entry] of this.tokenCache) {
+      if (now - entry.at > 120_000) this.tokenCache.delete(name);
+    }
+    this.tokenCache.delete(key);
+    this.tokenCache.set(key, { token, at: now });
+    while (this.tokenCache.size > TOKEN_CACHE_LIMIT) {
+      this.tokenCache.delete(this.tokenCache.keys().next().value);
+    }
+  }
+
   async withLock(key, fn) {
     const previous = this.locks.get(key) || Promise.resolve();
     let release;
@@ -693,7 +706,7 @@ class AternosClient {
     const page = await this.fetchPage(creds);
     if (page.token) {
       const key = `${normalizeSession(creds.sessionCookie).slice(0, 12)}:${normalizeServerCookie(creds.serverCookie)}`;
-      this.tokenCache.set(key, { token: page.token, at: Date.now() });
+      this.rememberToken(key, page.token);
     }
     return { ...page.state, token: page.token };
   }
@@ -756,7 +769,7 @@ class AternosClient {
       if (cached && Date.now() - cached.at < 120_000) return cached.token;
     }
     const page = await this.fetchPage(creds);
-    if (page.token) this.tokenCache.set(key, { token: page.token, at: Date.now() });
+    if (page.token) this.rememberToken(key, page.token);
     return page.token || '';
   }
 
@@ -1109,7 +1122,6 @@ async function pingMinecraftServer(address, options = {}) {
 // ---------------------------------------------------------------------------
 // In-memory storage (this edition has no database and no files)
 // ---------------------------------------------------------------------------
-const users = new Map();
 const links = new Map();
 const userLinkIds = new Map();
 let linkSequence = 0;
@@ -1128,14 +1140,6 @@ function userProfile(interaction) {
     avatar: interaction.user.avatar || '',
     guildId: interaction.guildId || '',
   };
-}
-
-function upsertUser(interaction) {
-  const id = interaction.user.id;
-  const existing = users.get(id) || {};
-  const next = { ...existing, ...userProfile(interaction) };
-  users.set(id, next);
-  return next;
 }
 
 function getActiveLink(discordId) {
@@ -1311,7 +1315,9 @@ async function computeStatus(link) {
     reachable: Boolean(liveOnline),
     rawStatus: effectiveRaw || statusFallback,
     label: stripMinecraftFormatting(online ? 'Online' : humanStatus({ status }, live)),
-    players: { online: playersOnline, max: maxPlayers, list: [...list] },
+    // Discord can only show a few thousand characters anyway. Keeping at
+    // most 200 names bounds the status cache for servers with huge player lists.
+    players: { online: playersOnline, max: maxPlayers, list: [...list].slice(0, 200) },
     serverPort: Number(aternosState?.serverPort) || Number(link.port) || 25565,
     serverIp: aternosState?.serverIp || link.serverAddress,
     dynip: aternosState?.dynip || '',
@@ -1334,8 +1340,17 @@ async function computeStatus(link) {
   return result;
 }
 
+function rememberStatus(id, value) {
+  statusCache.delete(id);
+  statusCache.set(id, { at: Date.now(), value });
+  while (statusCache.size > STATUS_CACHE_LIMIT) {
+    statusCache.delete(statusCache.keys().next().value);
+  }
+}
+
 async function getLinkStatus(link, { force = false } = {}) {
   const cached = statusCache.get(link.id);
+  if (cached && Date.now() - cached.at >= STATUS_TTL) statusCache.delete(link.id);
   if (!force && cached && Date.now() - cached.at < STATUS_TTL) return cached.value;
   if (statusInflight.has(link.id)) {
     if (!force) return statusInflight.get(link.id);
@@ -1346,7 +1361,7 @@ async function getLinkStatus(link, { force = false } = {}) {
   const promise = computeStatus(link)
     .catch((err) => ({ status: 'unknown', online: false, reachable: false, label: 'Unknown', players: { online: 0, max: 0, list: [] }, checkedAt: Date.now(), error: err.message, errorCode: err.code || '' }))
     .then((value) => {
-      statusCache.set(link.id, { at: Date.now(), value });
+      rememberStatus(link.id, value);
       statusInflight.delete(link.id);
       return value;
     });
@@ -1450,6 +1465,13 @@ function guildHeadKey(guildId, name) {
   return `${guildId}:${String(name || '').toLowerCase()}`;
 }
 
+function rememberHeadEmoji(map, key, token) {
+  if (!token) return;
+  map.delete(key);
+  map.set(key, token);
+  while (map.size > HEAD_CACHE_LIMIT) map.delete(map.keys().next().value);
+}
+
 function emojiTokenName(name) {
   // Discord emoji names are 2-32 word characters, so the hash keeps them unique.
   const safe = String(name || '').toLowerCase().replace(/[^\w]/g, '_').slice(0, 16);
@@ -1501,7 +1523,7 @@ async function syncHeadEmojisInner(client, names, guild = null) {
   for (const name of [...missing]) {
     const token = byToken.get(emojiTokenName(name));
     if (token) {
-      headEmojis.set(name.toLowerCase(), token);
+      rememberHeadEmoji(headEmojis, name.toLowerCase(), token);
       missing.splice(missing.indexOf(name), 1);
     }
   }
@@ -1524,7 +1546,7 @@ async function syncHeadEmojisInner(client, names, guild = null) {
         name: emojiTokenName(name),
       });
       if (!emoji) continue;
-      headEmojis.set(name.toLowerCase(), `<:${emoji.name}:${emoji.id}>`);
+      rememberHeadEmoji(headEmojis, name.toLowerCase(), `<:${emoji.name}:${emoji.id}>`);
       created += 1;
     } catch (err) {
       console.warn(`[bot] could not upload ${name} face:`, err?.message || err);
@@ -1552,7 +1574,7 @@ async function syncHeadEmojisInner(client, names, guild = null) {
         }
       }
       if (emoji) {
-        guildHeadEmojis.set(guildHeadKey(guild.id, name), `<:${emoji.name}:${emoji.id}>`);
+        rememberHeadEmoji(guildHeadEmojis, guildHeadKey(guild.id, name), `<:${emoji.name}:${emoji.id}>`);
         created += 1;
       }
     }
@@ -1746,6 +1768,59 @@ const commands = [
 ].map((command) => command.toJSON());
 
 const PENDING_TTL = 10 * 60_000;
+const PENDING_LIMIT = 64;
+const LAST_REPLY_LIMIT = 512;
+const STATUS_CACHE_LIMIT = 250;
+const TOKEN_CACHE_LIMIT = 100;
+const HEAD_CACHE_LIMIT = 500;
+
+// Discord.js normally keeps an unbounded cache for every structure it sees.
+// This bot only needs guilds, the bot member, a small user window, emojis and
+// channels. Everything else is deliberately uncached so idle RSS stays low on
+// small hosts. The bot member is kept even when the member cache is full.
+const CLIENT_OPTIONS = {
+  intents: [GatewayIntentBits.Guilds],
+  makeCache: Options.cacheWithLimits({
+    MessageManager: 0,
+    GuildMessageManager: 0,
+    DMMessageManager: 0,
+    PartialGroupDMMessageManager: 0,
+    PresenceManager: 0,
+    ReactionManager: 0,
+    ReactionUserManager: 0,
+    PollAnswerVoterManager: 0,
+    GuildStickerManager: 0,
+    GuildScheduledEventManager: 0,
+    GuildInviteManager: 0,
+    GuildBanManager: 0,
+    StageInstanceManager: 0,
+    GuildTextThreadManager: 0,
+    GuildForumThreadManager: 0,
+    ThreadManager: 0,
+    VoiceStateManager: 0,
+    AutoModerationRuleManager: 0,
+    SubscriptionManager: 0,
+    EntitlementManager: 0,
+    GuildSoundboardSoundManager: 0,
+    GuildMemberManager: {
+      maxSize: 15,
+      keepOverLimit: (member) => member.id === member.client.user?.id,
+    },
+    UserManager: {
+      maxSize: 100,
+      keepOverLimit: (user) => user.id === user.client.user?.id,
+    },
+    GuildEmojiManager: 250,
+    ApplicationEmojiManager: 250,
+    GuildChannelManager: 100,
+    RoleManager: 250,
+  }),
+  // No gateway compression buffer is kept in memory. Gateway traffic for this
+  // bot is tiny (interactions only), so the bandwidth trade is negligible.
+  ws: { compress: false },
+  rest: { timeout: 15_000, retries: 2 },
+  allowedMentions: { parse: [], repliedUser: false },
+};
 
 class BotManager {
   constructor() {
@@ -1755,7 +1830,7 @@ class BotManager {
   }
 
   async start() {
-    const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+    const client = new Client(CLIENT_OPTIONS);
     this.client = client;
     this.attachHandlers(client);
     await client.login(BOT_TOKEN);
@@ -1881,14 +1956,22 @@ class BotManager {
   rememberReply(interaction, message) {
     const messageId = message?.id || message?.message?.id;
     if (!messageId || !interaction?.token || !interaction.applicationId) return;
+    const now = Date.now();
+    // Interaction tokens live for 15 minutes; anything older can no longer be
+    // removed, so forget it before adding the new reply.
+    for (const [key, previous] of this.lastReplies) {
+      if (now - previous.at > 14.5 * 60_000) this.lastReplies.delete(key);
+    }
     this.lastReplies.set(this.replyKey(interaction), {
       applicationId: interaction.applicationId,
       token: interaction.token,
       messageId,
       channelId: interaction.channelId || null,
-      at: Date.now(),
+      at: now,
     });
-    if (this.lastReplies.size > 2000) this.lastReplies.delete(this.lastReplies.keys().next().value);
+    while (this.lastReplies.size > LAST_REPLY_LIMIT) {
+      this.lastReplies.delete(this.lastReplies.keys().next().value);
+    }
   }
 
   // Reply on the interaction that was just used, then drop the previous reply
@@ -1914,7 +1997,7 @@ class BotManager {
     // message stays and the new one is still posted.
     await this.deletePreviousReply(interaction);
     try {
-      const user = upsertUser(interaction);
+      const user = userProfile(interaction);
       switch (interaction.commandName) {
         case 'configure': return await this.cmdConfigure(interaction, user);
         case 'start': return await this.cmdAction(interaction, 'start');
@@ -1945,7 +2028,21 @@ class BotManager {
     if (servers.length === 1) return this.linkServer(interaction, user, servers[0], session);
 
     const pendingId = crypto.randomBytes(9).toString('base64url');
-    this.pending.set(pendingId, { userId: interaction.user.id, servers, session, expires: Date.now() + PENDING_TTL });
+    // Keep only the fields needed after the select-menu click. This avoids
+    // retaining the full discovery result (and its raw Aternos data) for ten
+    // minutes for every open picker.
+    const pendingServers = servers.map((s) => ({
+      serverCookie: s.serverCookie || '',
+      serverAddress: s.serverAddress || '',
+      displayAddress: s.displayAddress || '',
+      software: s.software || '',
+      version: s.version || '',
+      port: s.port || '',
+    }));
+    this.pending.set(pendingId, { userId: interaction.user.id, servers: pendingServers, session, expires: Date.now() + PENDING_TTL });
+    while (this.pending.size > PENDING_LIMIT) {
+      this.pending.delete(this.pending.keys().next().value);
+    }
     setTimeout(() => this.pending.delete(pendingId), PENDING_TTL).unref?.();
     const listed = servers.slice(0, 25).map((s) => editionAddress(formatAddress(s.serverAddress, s.displayAddress), s)).join('\n');
     const menu = new StringSelectMenuBuilder()
@@ -1993,7 +2090,7 @@ class BotManager {
     await this.disablePicker(interaction);
     const server = pending.servers.find((s) => (s.serverCookie || s.serverAddress) === interaction.values[0]);
     if (!server) return this.reply(interaction, { embeds: [errorEmbed('That server is no longer available. Run `/configure` again.')] });
-    const user = upsertUser(interaction);
+    const user = userProfile(interaction);
     try { await this.linkServer(interaction, user, server, pending.session); }
     catch (err) { await this.reply(interaction, { embeds: [errorEmbed(friendlyError(err))] }); }
   }
@@ -2104,10 +2201,17 @@ class BotManager {
   }
 
   async cmdHelp(interaction) {
-    const botName = interaction.guild?.members?.me?.displayName
+    let botName = interaction.guild?.members?.me?.displayName
       || interaction.client?.user?.displayName
       || interaction.client?.user?.username
-      || 'Apexion';
+      || '';
+    // The bounded member cache can evict the bot member on very large guilds.
+    // Fetch it once in that case so /help still uses this server's nickname.
+    if (!botName && interaction.guild?.members?.fetchMe) {
+      const me = await interaction.guild.members.fetchMe().catch(() => null);
+      botName = me?.displayName || '';
+    }
+    botName ||= 'Apexion';
     const embed = new EmbedBuilder()
       .setColor(0x6366f1)
       .setTitle(`${botName} — Help`)
@@ -2116,7 +2220,7 @@ class BotManager {
         { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/unlink` `/help`' },
         { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
         { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. The chosen server replaces the previous link.' },
-        { name: 'Memory-only edition', value: 'This public bot has no database. Links and cookies are kept in RAM and disappear when the bot restarts; run `/configure` again after a restart.' },
+        { name: 'Lightweight edition', value: 'This public bot has no database and writes no data files. Links and cookies live in RAM, caches are bounded, and everything disappears when the bot restarts; run `/configure` again after a restart.' },
         { name: 'Hosting note', value: 'Aternos can block datacenter IPs. The bot uses a browser TLS fingerprint automatically; if `/configure` still says Aternos is rate limiting, use a VPS or a different network.' },
       )
       .setTimestamp();
@@ -2130,8 +2234,17 @@ class BotManager {
 function startHealthServer() {
   const server = http.createServer((req, res) => {
     if (req.url === '/health' || req.url === '/healthz') {
+      const memory = process.memoryUsage();
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, bot: 'apexion-discord-public', uptime: process.uptime() }));
+      res.end(JSON.stringify({
+        ok: true,
+        bot: 'apexion-discord-public',
+        uptime: process.uptime(),
+        memory: {
+          rssMb: Math.round(memory.rss / 1048576),
+          heapUsedMb: Math.round(memory.heapUsed / 1048576),
+        },
+      }));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });

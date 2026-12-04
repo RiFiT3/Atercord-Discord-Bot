@@ -65,7 +65,8 @@ The cookie is basically a password. It stays in RAM and disappears with `/unlink
 - **Cloudflare.** Aternos blocks a lot of datacenter IPs. The bot uses `wreq-js` for a real Chrome TLS/HTTP2 fingerprint, then `curl-impersonate-chrome` if installed, then normal `fetch`. If every transport gets challenged, use a VPS or another network. It will say the session could not be verified instead of lying.
 - **Edition icons.** The bot uploads `apexion_java` and `apexion_bedrock` as application emojis on first start, so the grass and bedrock blocks render instead of flat squares. If Discord rejects the upload, it falls back to 🌿 and 🪨.
 - **One instance per token.** Two copies will reconnect and fight over slash commands.
-- **Health check.** `GET /health` on `$SERVER_PORT`, falling back to `$PORT` and then `3000`, for Render, Railway, Replit, Pella, and similar hosts. Start command: `npm start`.
+- **Health check.** `GET /health` on `$SERVER_PORT`, falling back to `$PORT` and then `3000`, for Render, Railway, Replit, Pella, and similar hosts. It also reports `memory.rssMb` and `memory.heapUsedMb`. Start command: `npm start`.
+- **Low-memory mode.** The bot has no database and writes no data files. Runtime caches are deliberately bounded, Discord.js message/presence/reaction caches are disabled, and `npm start` uses `--max-semi-space-size=1 --optimize-for-size`. The app source is about 110 KB; the fixed Node.js + Discord.js runtime floor is roughly 65 MB idle RSS in local testing, and `discord.js` is the main install-size cost. `wreq-js` is loaded only when an Aternos request needs its browser TLS fingerprint.
 - **Entry file.** `npm start` runs `index.js`, which hands off to `bot.js`. Running `node bot.js` directly still works, so a panel locked to either name is fine.
 
 ## Config

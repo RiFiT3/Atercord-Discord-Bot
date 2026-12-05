@@ -199,15 +199,6 @@ If something here is unclear, open an issue on the [GitHub repository](https://g
 
 Atercord wouldn't exist without [Sleeyax's Aternos Discord Bot](https://github.com/sleeyax/aternos-discord-bot). It's the project that got me into this, and I learned a lot from using it and reading through it. Credit for the inspiration goes to him.
 
-## Star History
-
-<p align="center">
-  <a href="https://github.com/RiFiT3/Atercord-Discord-Bot/stargazers"><img src="https://img.shields.io/badge/%E2%AD%90_Star_this_repository-181717?style=for-the-badge&logo=github&logoColor=white" alt="Star this repository"></a>
-  <a href="https://star-history.com/#RiFiT3/Atercord-Discord-Bot&Date"><img src="https://img.shields.io/badge/View_Star_History-181717?style=for-the-badge&logo=github&logoColor=white" alt="View Star History"></a>
-</p>
-
-See the live chart on [Star History](https://star-history.com/#RiFiT3/Atercord-Discord-Bot&Date).
-
 ## License
 
 MIT. See `LICENSE`.

@@ -2,6 +2,12 @@
 
 Atercord is a Discord bot that starts an Aternos server using commands. It can also stop, restart, and check the server without keeping the Aternos panel open.
 
+## Use the hosted bot
+
+[Add Atercord to your Discord server](https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=2147568640&scope=bot%20applications.commands)
+
+After adding it, run `/configure` in your server.
+
 > [!WARNING]
 > Your Aternos account may be banned at any time. Use this software at your own risk. Read the [Terms of Service](#terms-of-service).
 

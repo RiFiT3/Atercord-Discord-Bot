@@ -2,10 +2,8 @@
 import { createHash } from 'node:crypto';
 import zlib from 'node:zlib';
 /* ============================================================================
-   ATERCORD — PUBLIC SINGLE-FILE EDITION
+   ATERCORD
    ----------------------------------------------------------------------------
-   A complete Aternos Discord bot in one file.
-
    STEP 1 — PASTE YOUR BOT TOKEN
    Paste the token anywhere inside the box below, on any line. Labels, quotes,
    and extra spaces around it are fine. You can also set DISCORD_TOKEN in your
@@ -14,13 +12,6 @@ import zlib from 'node:zlib';
    STEP 2 — RUN IT
    npm install
    npm start
-
-   This public edition:
-   • keeps all user links in memory (no MongoDB, no SQLite, no files);
-   • has no web admin panel and no admin login;
-   • works on Railway, Render, Replit, Pella and other Node.js hosts;
-   • exposes /health on $SERVER_PORT (or $PORT) so web hosts stay happy;
-   • uploads the grass and bedrock block icons on first start.
 
    Aternos note: Aternos protects its pages with Cloudflare. This bot uses the
    wreq-js Chrome TLS fingerprint for Aternos traffic. curl-impersonate is only
@@ -96,7 +87,7 @@ const EPHEMERAL = MessageFlags.Ephemeral;
 
 // Edition blocks are Discord application emojis so they render inline in
 // messages, embed titles, and the select menu. The 32x32 PNGs are embedded to
-// keep this a single-file edition; they are uploaded once at startup.
+// keep the icons embedded; they are uploaded once at startup.
 const EDITION_FALLBACK = { java: '🌿', bedrock: '🪨' };
 const EDITION_EMOJI_FILES = [
   { edition: 'java', name: 'apexion_java', data: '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' },
@@ -2013,10 +2004,8 @@ const BANNER_ART = [
 function printBanner() {
   const rule = '─'.repeat(BANNER_WIDTH);
   const title = 'Atercord';
-  const badge = 'PUBLIC EDITION';
   const tagline = 'Aternos server control from Discord';
-  const subtitle = badge + '   ' + tagline;
-  const coloredSubtitle = paint(badge, ANSI.bold, ANSI.yellow) + '   ' + paint(tagline, ANSI.gray);
+  const coloredSubtitle = paint(tagline, ANSI.gray);
   const artWidth = Math.max(...BANNER_ART.map((line) => line.length));
 
   console.log('');
@@ -2028,7 +2017,7 @@ function printBanner() {
   });
   console.log('');
   console.log(centered(title.length, gradientLine(title, 0, 1, true)));
-  console.log(centered(subtitle.length, coloredSubtitle));
+  console.log(centered(tagline.length, coloredSubtitle));
   console.log('');
   console.log(centered(BANNER_WIDTH, gradientLine(rule, 0, 1)));
   console.log('');

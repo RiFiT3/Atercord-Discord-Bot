@@ -30,9 +30,7 @@
   },
   "homepage": "https://github.com/RiFiT3/Atercord-Discord-Bot#readme",
   "dependencies": {
-    "discord.js": "^14.28.1"
-  },
-  "optionalDependencies": {
+    "discord.js": "^14.28.1",
     "wreq-js": "^3.3.0"
   }
 }

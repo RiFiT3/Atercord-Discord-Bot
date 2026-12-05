@@ -23,9 +23,9 @@ import zlib from 'node:zlib';
    • uploads the grass and bedrock block icons on first start.
 
    Aternos note: Aternos protects its pages with Cloudflare. This bot uses the
-   wreq-js Chrome TLS fingerprint automatically, falls back to curl-impersonate
-   when it is installed, then to plain HTTPS. If Aternos blocks the host IP, run
-   the bot on a VPS or another network.
+   wreq-js Chrome TLS fingerprint for Aternos traffic. curl-impersonate is only
+   used when wreq-js cannot load, and plain HTTPS is the final fallback. If
+   Aternos blocks the host IP, run the bot on a VPS or another network.
    ========================================================================== */
 
 import {
@@ -290,7 +290,7 @@ function curlBinary() {
     found = String(which.stdout || '').trim().split('\n')[0] || '';
   }
   curlBinCache = found;
-  if (!found) console.warn('[aternos] curl-impersonate-chrome not found; wreq-js or plain HTTPS will be used.');
+  if (!found) console.warn('[aternos] curl-impersonate-chrome not found; wreq-js will be preferred.');
   return found;
 }
 
@@ -456,13 +456,34 @@ async function runFetch(url, cookies, headers = {}, timeoutMs = 9000) {
   }
 }
 
-async function requestNow(url, cookies, headers = {}, timeoutMs = 9000) {
-  // A real browser TLS/HTTP2 fingerprint passes Aternos' Cloudflare checks on
-  // most hosts. curl-impersonate is still honoured when it is installed, and
-  // plain fetch is the last resort.
-  const browserTls = await runWreq(url, cookies, headers, timeoutMs);
-  if (browserTls?.body && browserTls.status >= 200 && browserTls.status < 400 && !isChallenge(browserTls.body)) return browserTls;
+function browserReplyOk(result) {
+  // Empty 2xx replies are valid for some Aternos action endpoints (notably
+  // stop/restart). Treating them as a failure caused an unnecessary curl/plain
+  // fallback and made a single /stop fail intermittently.
+  return Boolean(result)
+    && result.status >= 200
+    && result.status < 400
+    && (!result.body || !isChallenge(result.body));
+}
 
+async function requestNow(url, cookies, headers = {}, timeoutMs = 9000) {
+  // A real browser TLS/HTTP2 fingerprint passes Aternos' Cloudflare checks.
+  // Keep using wreq-js whenever it is installed, even if one attempt fails.
+  // Dropping to plain HTTPS is what triggered the intermittent /stop failure.
+  const wreq = await loadWreq();
+  if (wreq) {
+    let lastBrowser = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await runWreq(url, cookies, headers, timeoutMs);
+      if (browserReplyOk(result)) return result;
+      lastBrowser = result;
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+    return lastBrowser || { body: '', status: 0, finalUrl: url, error: 'browser-tls-failed' };
+  }
+
+  // wreq-js is not installed or could not load. Try curl-impersonate, then
+  // plain HTTPS as the last resort.
   let curlBody = '';
   if (curlBinary()) {
     curlBody = await runCurl(url, cookies, headers, timeoutMs);
@@ -471,7 +492,6 @@ async function requestNow(url, cookies, headers = {}, timeoutMs = 9000) {
 
   const plain = await runFetch(url, cookies, headers, timeoutMs);
   if (plain.body && !isChallenge(plain.body)) return plain;
-  if (browserTls?.body) return browserTls;
   if (curlBody) return { body: curlBody, status: 200, finalUrl: url };
   return plain;
 }

@@ -35,27 +35,22 @@ You need Node.js 20+, a Discord bot, and an Aternos account with a server.
 1. Create an application at https://discord.com/developers/applications and add a bot.
 2. Copy the token from **Bot > Reset Token**.
 3. Invite it with the `bot` and `applications.commands` scopes.
-4. Download the start file for your system from [Releases](#releases).
-5. Windows/macOS: double-click it. Linux: install the `.deb` and open Atercord from your apps menu, or extract the `.tar.gz` and double-click `Atercord-Linux.sh`.
+4. Download the release archive from [Releases](#releases) and extract it.
+5. Double-click the start file for your system (`Start Atercord.bat`, `Start Atercord.command`, or `Start Atercord.sh`).
 6. Paste your token when asked, then run `/configure` in Discord with your Aternos cookie.
 
 Slash commands can take a few minutes to appear the first time.
 
 ## Releases
 
-Download one file for your system from [Releases](https://github.com/RiFiT3/Atercord-Discord-Bot/releases):
+Download the archive for your system from [Releases](https://github.com/RiFiT3/Atercord-Discord-Bot/releases):
 
-- **Windows:** `Atercord-Windows.bat`
-- **macOS:** `Atercord-macOS.command`
-- **Linux (Debian/Ubuntu):** `Atercord-Linux.deb`
-- **Linux (portable):** `Atercord-Linux.tar.gz`
-- **Linux (single script):** `Atercord-Linux.sh`
+- **Windows:** `Atercord-1.0.0.zip`
+- **macOS and Linux:** `Atercord-1.0.0.tar.gz`
 
-On Linux, double-click the `.deb`, install it, and open **Atercord** from your apps menu. Or extract the `.tar.gz` and double-click `Atercord-Linux.sh`; the execute bit is already set. The plain `.sh` is for terminal users and can be run with `bash Atercord-Linux.sh`.
+Extract the archive and double-click `Start Atercord.bat` on Windows, `Start Atercord.command` on macOS, or `Start Atercord.sh` on Linux. It asks for your Discord bot token, installs dependencies, and starts the bot. The invite link appears in the terminal. Node.js 20+ is still required.
 
-On Windows and macOS, double-click the file. It asks for your Discord bot token, installs dependencies, and starts the bot. The invite link appears in the terminal. Node.js 20+ is still required.
-
-If macOS blocks it, right-click the file and choose Open. If macOS says permission denied, run `chmod +x Atercord-macOS.command` once.
+If macOS blocks the start file, right-click it and choose Open.
 
 ## Token
 
@@ -84,13 +79,13 @@ You can run Atercord on your own computer or on a host. It's a single Node.js pr
 Works on Windows, macOS, and Linux.
 
 1. Install Node.js 20 or newer from https://nodejs.org. The installer comes with npm.
-2. Download the one file for your system from Releases.
-3. Windows/macOS: double-click it. Linux: double-click the `.deb`, install it, and open Atercord from your apps menu. Or extract the `.tar.gz` and double-click `Atercord-Linux.sh`.
+2. Download the release archive and extract it.
+3. Double-click the start file for your system.
 4. Paste your token when asked.
 5. After it connects, the console prints an invite link. Open it and invite the bot with the `bot` and `applications.commands` scopes.
 6. Run `/configure` in Discord with your `ATERNOS_SESSION` cookie.
 
-If macOS blocks the file, right-click it and choose Open. If macOS says permission denied, run `chmod +x Atercord-macOS.command` once.
+If macOS blocks the start file, right-click it and choose Open.
 
 Keep the terminal open while the bot is running. Closing it stops the bot.
 

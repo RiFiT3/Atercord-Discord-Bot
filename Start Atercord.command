@@ -47,7 +47,7 @@ fi
 trap on_int INT
 
 if [ ! -f "$APP_DIR/bot.js" ]; then
-  die "bot.js is missing. Put this file next to the Atercord files, or use the single-file release."
+  die "bot.js is missing. Extract the Atercord archive again and run the start file from that folder."
 fi
 
 if ! command -v node >/dev/null 2>&1; then

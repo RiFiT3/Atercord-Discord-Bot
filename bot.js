@@ -6,7 +6,7 @@ import zlib from 'node:zlib';
    ----------------------------------------------------------------------------
    STEP 1 — PASTE YOUR BOT TOKEN
    Paste the token anywhere inside the box below, on any line. Labels, quotes,
-   and extra spaces around it are fine. You can also set DISCORD_TOKEN in your
+   and extra spaces around it are fine. You can also set BOT_TOKEN in your
    hosting panel. The bot never prints or writes the token.
 
    STEP 2 — RUN IT
@@ -75,8 +75,25 @@ function tokenFromSource() {
   }
 }
 
-const ENV_BOT_TOKEN = cleanTokenText(process.env.DISCORD_TOKEN || process.env.DISCORD_BOT_TOKEN || process.env.BOT_TOKEN || '');
-const BOT_TOKEN = ENV_BOT_TOKEN
+const TOKEN_ENV_KEYS = ['BOT_TOKEN', 'DISCORD_TOKEN', 'DISCORD_BOT_TOKEN'];
+
+function tokenFromEnv() {
+  for (const key of TOKEN_ENV_KEYS) {
+    const raw = process.env[key];
+    if (!raw) continue;
+    let value = String(raw).trim();
+    if (value.toLowerCase().startsWith('export ')) value = value.slice(7).trim();
+    const equals = value.indexOf('=');
+    if (equals > 0 && value.slice(0, equals).trim().toUpperCase() === key) {
+      value = value.slice(equals + 1).trim();
+    }
+    const token = cleanTokenText(value);
+    if (token) return token;
+  }
+  return '';
+}
+
+const BOT_TOKEN = tokenFromEnv()
   || tokenFromFiles()
   || tokenFromSource();
 
@@ -2584,8 +2601,8 @@ async function main() {
 
   if (!BOT_TOKEN) {
     logFail('No Discord bot token configured.');
-    logInfo('Set INLINE_BOT_TOKEN in bot.js, or add DISCORD_TOKEN');
-    logInfo('(or DISCORD_BOT_TOKEN / BOT_TOKEN) to the hosting panel.');
+    logInfo('Paste it inside the box at the top of bot.js, or set BOT_TOKEN');
+    logInfo('in your hosting panel. DISCORD_TOKEN and DISCORD_BOT_TOKEN also work.');
     logInfo('Then start the bot again.');
     process.exitCode = 1;
     return;

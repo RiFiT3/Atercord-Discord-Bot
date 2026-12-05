@@ -32,7 +32,7 @@ You need Node.js 20+, a Discord bot, and an Aternos account with a server.
 1. Create an application at https://discord.com/developers/applications and add a bot.
 2. Copy the token from **Bot > Reset Token**.
 3. Invite it with the `bot` and `applications.commands` scopes.
-4. Put the token in `bot.js` (see below), or set `DISCORD_TOKEN`.
+4. Put the token in `bot.js` (see below), or set `BOT_TOKEN`.
 5. Run `npm install` and then `npm start`.
 6. Run `/configure` in Discord with your Aternos cookie.
 
@@ -42,7 +42,7 @@ Slash commands can take a few minutes to appear the first time.
 
 Paste the token on one of the empty lines inside the box at the top of `bot.js`. Keep it inside the box only. Labels, quotes, and spaces don't matter.
 
-You can also put it in `.env`, `token.txt`, `token`, or `bot-token.txt`, or set `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, or `BOT_TOKEN` in the host panel.
+For hosting panels, add `BOT_TOKEN=your-token-here` as an environment variable. `DISCORD_TOKEN` and `DISCORD_BOT_TOKEN` also work. You can also put it in `.env`, `token.txt`, `token`, or `bot-token.txt`.
 
 This copy does not include a token. Keep the repo private. If it goes public or is shared, reset the token in the Discord Developer Portal. Removing it from the latest commit won't erase git history, so previous commits may still contain an old token.
 
@@ -68,13 +68,11 @@ Health check: `GET /health` on `SERVER_PORT`, then `PORT`, then `3000`. It shows
 
 Start with `npm start` or `node bot.js`.
 
-Logs are coloured in a normal terminal. If your hosting panel keeps ANSI colours, set `FORCE_COLOR=1`.
-
 Under heavy load, extra commands get a "bot busy" reply instead of crashing.
 
 ## Config
 
-Optional: `DISCORD_TOKEN`, `SERVER_PORT`, `PORT`, `BOT_PRESENCE`, and `CURL_IMPERSONATE_BIN`.
+Optional: `BOT_TOKEN`, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, `SERVER_PORT`, `PORT`, `BOT_PRESENCE`, and `CURL_IMPERSONATE_BIN`.
 
 Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIMEOUT_MS`, `MAX_ACTIVE_INTERACTIONS`, and `HEAD_QUEUE_LIMIT`.
 

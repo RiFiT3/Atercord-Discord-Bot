@@ -1,0 +1,7 @@
+services:
+  atercord:
+    build: .
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN}
+      PORT: ${PORT:-3000}
+    restart: unless-stopped

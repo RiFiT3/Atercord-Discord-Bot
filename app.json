@@ -1,0 +1,20 @@
+{
+  "name": "Atercord",
+  "description": "Discord bot that starts an Aternos server using commands.",
+  "repository": "https://github.com/RiFiT3/Atercord-Discord-Bot",
+  "keywords": ["discord", "aternos", "minecraft", "bot"],
+  "env": {
+    "BOT_TOKEN": {
+      "description": "Discord bot token",
+      "required": true
+    }
+  },
+  "formation": {
+    "worker": {
+      "quantity": 1
+    }
+  },
+  "buildpacks": [
+    { "url": "heroku/nodejs" }
+  ]
+}

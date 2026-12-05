@@ -1,0 +1,12 @@
+services:
+  - type: worker
+    name: atercord
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: NODE_VERSION
+        value: 20

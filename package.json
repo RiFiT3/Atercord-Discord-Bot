@@ -7,7 +7,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node --max-semi-space-size=1 --optimize-for-size index.js",
-    "check": "node --check index.js && node --check bot.js"
+    "check": "node --check index.js && node --check server.js && node --check bot.js"
   },
   "engines": {
     "node": ">=20"

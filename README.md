@@ -116,6 +116,14 @@ Free host setup:
 5. Start it and copy the invite link from the logs.
 6. Run `/configure` in Discord.
 
+The repo already has the files most panels look for:
+
+- `npm start`, `node index.js`, `node server.js`, and `node bot.js` all work.
+- `Dockerfile`, `docker-compose.yml`, `Procfile`, `render.yaml`, `railway.json`, `fly.toml`, `app.json`, `nixpacks.toml`, `discloud.config`, `.replit`, and `ecosystem.config.cjs` are included.
+- `start.sh` and `start.bat` are there for panels that ask for a start file.
+
+If a panel asks for a start command, use `npm start`. If it asks for a main file, use `index.js`.
+
 A few things that apply everywhere:
 
 - Use 256 MB RAM or more if you can. 100–128 MB may work because the start script uses low-memory Node flags, but it's close.

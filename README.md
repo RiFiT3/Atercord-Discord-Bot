@@ -2,6 +2,9 @@
 
 Atercord is a Discord bot for an Aternos server. Start, stop, restart, and check the server without keeping the Aternos panel open.
 
+> [!WARNING]
+> Your Aternos account may be banned at any time. Use this software at your own risk. Read the [Terms of Service](#terms-of-service).
+
 ## Read this first
 
 This is unofficial automation. Aternos can rate-limit, suspend, or ban your account or server. Use an account you can afford to lose.
@@ -37,6 +40,10 @@ You need Node.js 20+, a Discord bot, and an Aternos account with a server.
 6. Run `/configure` in Discord with your Aternos cookie.
 
 Slash commands can take a few minutes to appear the first time.
+
+## Releases
+
+Packaged source is on the [Releases](https://github.com/RiFiT3/Atercord-Discord-Bot/releases) page. Download the `.zip` or `.tar.gz`, run `npm install`, add your token, then `npm start`. These are source packages, not standalone executables, so Node.js 20+ is still required. Use the `.md5` file if you want to check the download.
 
 ## Token
 
@@ -88,6 +95,26 @@ Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIM
 ## Security
 
 Token and cookie are passwords. Don't post them.
+
+## Terms of Service
+
+By using Atercord, you agree to these terms.
+
+1. **Aternos doesn't allow this.** Atercord automates the Aternos website, which breaks their terms. I'm not responsible if your account or server gets suspended or banned. Use an account you can afford to lose.
+2. **No promises.** The bot or this repository can stop working, change, or be taken down at any time. There is no uptime guarantee.
+3. **Your cookie is your responsibility.** `/configure` keeps your `ATERNOS_SESSION` cookie in memory so the bot can log in to Aternos. A restart or `/unlink` clears it. If you use someone else's copy of the bot, you're trusting that person with the cookie. If you don't trust them, [run your own](#hosting).
+4. **No warranty.** The bot comes as-is. I can't recover a banned account, a deleted server, or a lost world.
+5. **These terms can change.** If the bot changes, these terms may change too. Continuing to use it means you accept the new version.
+
+Atercord uses your Discord user ID to keep track of your linked server and your Aternos session to send requests to Aternos. It doesn't need your Aternos password. Don't paste your password anywhere.
+
+If something here is unclear, open an issue on the [GitHub repository](https://github.com/RiFiT3/Atercord-Discord-Bot/issues).
+
+## Credits
+
+Atercord wouldn't exist without [Sleeyax's Aternos Discord Bot](https://github.com/sleeyax/aternos-discord-bot). It's the project that got me into this, and I learned a lot from using it and reading through it. Credit for the inspiration goes to him.
+
+Thanks to everyone who tested Atercord and told me what broke.
 
 ## License
 

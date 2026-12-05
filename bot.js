@@ -1895,6 +1895,77 @@ const STATUS_CACHE_LIMIT = 1000;
 const TOKEN_CACHE_LIMIT = 500;
 const HEAD_CACHE_LIMIT = 1000;
 
+// ---------------------------------------------------------------------------
+// Console output
+// ---------------------------------------------------------------------------
+// Colour is used only when the terminal supports it. Set FORCE_COLOR=1 on a
+// hosting panel that keeps ANSI colours, or NO_COLOR=1 to turn them off.
+const ANSI = Object.freeze({
+  reset: '\x1b[0m',
+  bold: '\x1b[1m',
+  dim: '\x1b[2m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  blue: '\x1b[34m',
+  magenta: '\x1b[35m',
+  cyan: '\x1b[36m',
+  white: '\x1b[37m',
+  gray: '\x1b[90m',
+});
+const FORCE_COLOR = process.env.FORCE_COLOR === '1' || process.env.FORCE_COLOR === 'true';
+const COLOR_ENABLED = FORCE_COLOR || (!process.env.NO_COLOR && (
+  Boolean(process.stdout.isTTY) ||
+  Boolean(process.env.COLORTERM)
+));
+
+function paint(text, ...codes) {
+  return COLOR_ENABLED ? `${codes.join('')}${text}${ANSI.reset}` : String(text);
+}
+
+function clock() {
+  return new Date().toLocaleTimeString('en-GB', { hour12: false });
+}
+
+function logInfo(message) {
+  console.log(`${paint(clock(), ANSI.gray)} ${paint('INFO', ANSI.cyan)} ${message}`);
+}
+
+function logOk(message) {
+  console.log(`${paint(clock(), ANSI.gray)} ${paint(' OK ', ANSI.green)} ${message}`);
+}
+
+function logWarn(message) {
+  console.warn(`${paint(clock(), ANSI.gray)} ${paint('WARN', ANSI.yellow)} ${message}`);
+}
+
+function logFail(message) {
+  console.error(`${paint(clock(), ANSI.gray)} ${paint('FAIL', ANSI.red)} ${message}`);
+}
+
+// A compact ASCII "A" mark. Each line is centred so the shape stays readable
+// even when the hosting log uses a narrow font.
+const BANNER_ART = [
+  '/\\',
+  '/  \\',
+  '/ /\\ \\',
+  '/ /  \\ \\',
+  '/ /____\\ \\',
+  '/_/      \\_\\',
+].map((line) => `${' '.repeat(Math.max(0, Math.floor((24 - line.length) / 2)))}${line}`);
+
+function printBanner() {
+  const rule = '  ' + '='.repeat(58);
+  console.log('');
+  console.log(paint(rule, ANSI.cyan));
+  for (const line of BANNER_ART) console.log(paint(`  ${line}`, ANSI.cyan));
+  console.log('');
+  console.log(paint('  APEXION DISCORD', ANSI.bold, ANSI.white));
+  console.log(`  ${paint('PUBLIC EDITION', ANSI.bold, ANSI.yellow)}  ${paint('Aternos server control from Discord', ANSI.gray)}`);
+  console.log(paint(rule, ANSI.cyan));
+  console.log('');
+}
+
 // Discord.js normally keeps an unbounded cache for every structure it sees.
 // This bot only needs guilds, the bot member, a small user window, emojis and
 // channels. Everything else is deliberately uncached so idle RSS stays low on
@@ -1933,8 +2004,6 @@ const CLIENT_OPTIONS = {
     },
     GuildEmojiManager: 250,
     ApplicationEmojiManager: 250,
-    GuildChannelManager: 100,
-    RoleManager: 250,
   }),
   // No gateway compression buffer is kept in memory. Gateway traffic for this
   // bot is tiny (interactions only), so the bandwidth trade is negligible.
@@ -1971,19 +2040,19 @@ class BotManager {
 
   attachHandlers(client) {
     client.once('clientReady', async () => {
-      console.log(`[bot] Connected as ${client.user.tag} (${client.guilds.cache.size} guilds)`);
+      logOk(`[bot] Connected as ${paint(client.user.tag, ANSI.bold)} (${client.guilds.cache.size} guilds)`);
       try {
         client.user.setPresence({ activities: [{ name: PRESENCE, type: 3 }], status: 'online' });
       } catch {}
-      try { await ensureEditionEmojis(client); } catch (err) { console.warn('[bot] edition emoji setup failed:', err?.message || err); }
+      try { await ensureEditionEmojis(client); } catch (err) { logWarn(`[bot] edition emoji setup failed: ${err?.message || err}`); }
       try {
         await client.application.commands.set(commands);
-        console.log(`[bot] Registered ${commands.length} global slash commands.`);
+        logOk(`[bot] Registered ${paint(String(commands.length), ANSI.bold)} global slash commands.`);
       } catch (err) {
-        console.error('[bot] command registration failed:', err.message);
+        logFail(`[bot] command registration failed: ${err.message}`);
       }
       const invite = `https://discord.com/api/oauth2/authorize?client_id=${client.application.id}&permissions=2147568640&scope=bot%20applications.commands`;
-      console.log(`[bot] Invite: ${invite}`);
+      logInfo(`[bot] Invite: ${paint(invite, ANSI.blue)}`);
     });
 
     client.on('interactionCreate', (interaction) => {
@@ -2430,23 +2499,20 @@ function startHealthServer() {
     res.end('Apexion Discord public bot is running.\n');
   });
   server.on('error', (err) => {
-    console.warn(`[health] could not listen on port ${PORT}: ${err.code || err.message}`);
+    logWarn(`[health] could not listen on port ${PORT}: ${err.code || err.message}`);
   });
-  server.listen(PORT, '0.0.0.0', () => console.log(`[health] listening on 0.0.0.0:${PORT}`));
+  server.listen(PORT, '0.0.0.0', () => logInfo(`[health] listening on 0.0.0.0:${PORT}`));
   return server;
 }
 
 async function main() {
-  console.log('\n============================================================');
-  console.log('  APEXION DISCORD — PUBLIC EDITION');
-  console.log('  Aternos server control from Discord');
-  console.log('============================================================\n');
+  printBanner();
 
   if (!BOT_TOKEN) {
-    console.error('No Discord bot token configured.');
-    console.error('Set INLINE_BOT_TOKEN in bot.js, or add DISCORD_TOKEN');
-    console.error('(or DISCORD_BOT_TOKEN / BOT_TOKEN) to the hosting panel.');
-    console.error('Then start the bot again.');
+    logFail('No Discord bot token configured.');
+    logInfo('Set INLINE_BOT_TOKEN in bot.js, or add DISCORD_TOKEN');
+    logInfo('(or DISCORD_BOT_TOKEN / BOT_TOKEN) to the hosting panel.');
+    logInfo('Then start the bot again.');
     process.exitCode = 1;
     return;
   }
@@ -2454,19 +2520,19 @@ async function main() {
   startHealthServer();
   const bot = new BotManager();
   const shutdown = async (signal) => {
-    console.log(`\n[bot] ${signal} received; shutting down.`);
+    logWarn(`[bot] ${signal} received; shutting down.`);
     try { bot.client?.destroy(); } catch {}
     process.exit(0);
   };
   process.once('SIGINT', () => { shutdown('SIGINT'); });
   process.once('SIGTERM', () => { shutdown('SIGTERM'); });
-  process.on('unhandledRejection', (err) => console.error('[bot] unhandled rejection:', err?.message || err));
-  process.on('uncaughtException', (err) => console.error('[bot] uncaught exception:', err?.message || err));
+  process.on('unhandledRejection', (err) => logFail(`[bot] unhandled rejection: ${err?.message || err}`));
+  process.on('uncaughtException', (err) => logFail(`[bot] uncaught exception: ${err?.message || err}`));
 
   try {
     await bot.start();
   } catch (err) {
-    console.error('[bot] failed to start:', err.message);
+    logFail(`[bot] failed to start: ${err.message}`);
     try { bot.client?.destroy(); } catch {}
     process.exitCode = 1;
   }

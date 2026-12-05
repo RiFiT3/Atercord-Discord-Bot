@@ -68,6 +68,8 @@ Health check: `GET /health` on `SERVER_PORT`, then `PORT`, then `3000`. It shows
 
 Start with `npm start` or `node bot.js`.
 
+Logs are coloured in a normal terminal. If your hosting panel keeps ANSI colours, set `FORCE_COLOR=1`.
+
 Under heavy load, extra commands get a "bot busy" reply instead of crashing.
 
 ## Config

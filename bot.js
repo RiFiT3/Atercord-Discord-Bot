@@ -1962,10 +1962,11 @@ function logFail(message) {
 const BANNER_WIDTH = 64;
 const ESC = String.fromCharCode(27);
 const GRADIENT_STOPS = [
-  [34, 211, 238],
-  [59, 130, 246],
+  [45, 212, 191],
+  [56, 189, 248],
+  [99, 102, 241],
   [168, 85, 247],
-  [244, 114, 182],
+  [236, 72, 153],
 ];
 
 function gradientAt(t) {
@@ -2004,23 +2005,27 @@ function centered(plainWidth, colored) {
   return ' '.repeat(Math.max(0, Math.floor((BANNER_WIDTH - plainWidth) / 2))) + colored;
 }
 
-// A 5x7 pixel wordmark. The spaces between the blocks keep each letter
-// readable while the gradient moves diagonally across the whole mark.
+// A 6x7 pixel wordmark. Two columns between letters keep the mark clean
+// while the gradient moves diagonally across it.
 const BANNER_ART = [
-  ' ███   █████  █████  ████    ████   ███   ████   ████',
-  '█   █    █    █      █   █  █      █   █  █   █  █   █',
-  '█   █    █    █      █   █  █      █   █  █   █  █   █',
-  '█████    █    ████   ████   █      █   █  ████   █   █',
-  '█   █    █    █      █ █    █      █   █  █ █    █   █',
-  '█   █    █    █      █  █   █      █   █  █  █   █   █',
-  '█   █    █    █████  █   █   ████   ███   █   █  ████',
+  ' ████   ██████  ██████  █████    █████   ████   █████   █████ ',
+  '██  ██    ██    ██      ██  ██  ██      ██  ██  ██  ██  ██  ██',
+  '██  ██    ██    ██      ██  ██  ██      ██  ██  ██  ██  ██  ██',
+  '██████    ██    █████   █████   ██      ██  ██  █████   ██  ██',
+  '██  ██    ██    ██      ██ ██   ██      ██  ██  ██ ██   ██  ██',
+  '██  ██    ██    ██      ██  ██  ██      ██  ██  ██  ██  ██  ██',
+  '██  ██    ██    ██████  ██  ██   █████   ████   ██  ██  █████ ',
 ];
+
+function truecolor(text, rgb, bold = false) {
+  if (!COLOR_ENABLED) return String(text);
+  return (bold ? ANSI.bold : '') + ESC + '[38;2;' + rgb.join(';') + 'm' + text + ANSI.reset;
+}
 
 function printBanner() {
   const rule = '─'.repeat(BANNER_WIDTH);
-  const title = 'Atercord';
-  const tagline = 'Aternos server control from Discord';
-  const coloredSubtitle = paint(tagline, ANSI.gray);
+  const tagline = 'Run your Aternos server from Discord';
+  const coloredSubtitle = truecolor(tagline, [148, 163, 184], true);
   const artWidth = Math.max(...BANNER_ART.map((line) => line.length));
 
   console.log('');
@@ -2031,7 +2036,6 @@ function printBanner() {
     console.log(centered(artWidth, gradientLine(padded, row, BANNER_ART.length)));
   });
   console.log('');
-  console.log(centered(title.length, gradientLine(title, 0, 1, true)));
   console.log(centered(tagline.length, coloredSubtitle));
   console.log('');
   console.log(centered(BANNER_WIDTH, gradientLine(rule, 0, 1)));

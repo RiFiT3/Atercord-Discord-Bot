@@ -8,6 +8,8 @@ Atercord is a Discord bot that starts an Aternos server using commands. It can a
 
 After adding it, run `/configure` in your server.
 
+If you have any issues, join the [Apexion Discord server](https://discord.gg/ZQJWE6qv7k) and create a ticket.
+
 > [!WARNING]
 > Your Aternos account may be banned at any time. Use this software at your own risk. Read the [Terms of Service](#terms-of-service).
 

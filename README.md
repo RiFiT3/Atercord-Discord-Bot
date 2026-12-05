@@ -1,6 +1,24 @@
-# Atercord
+<div align="center">
 
-Atercord is a Discord bot that starts an Aternos server using commands. It can also stop, restart, and check the server without keeping the Aternos panel open.
+<h1>Atercord</h1>
+
+<p><strong>Atercord is a Discord bot that starts an Aternos server using commands.</strong><br>
+It can also stop, restart, and check the server without keeping the Aternos panel open.</p>
+
+<p>
+  <a href="https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=2147568640&scope=bot%20applications.commands"><img src="https://img.shields.io/badge/Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Add Atercord to Discord"></a>
+  <a href="https://discord.gg/ZQJWE6qv7k"><img src="https://img.shields.io/badge/Join_Support-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Apexion Discord"></a>
+  <a href="https://github.com/RiFiT3/Atercord-Discord-Bot/releases"><img src="https://img.shields.io/badge/Download-v1.0.0-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download Atercord"></a>
+</p>
+
+<p><sub>Release v1.0.0 &middot; Node.js 20+ &middot; MIT</sub></p>
+
+</div>
+
+---
+
+> [!WARNING]
+> Your Aternos account may be banned at any time. Use this software at your own risk. Read the [Terms of Service](#terms-of-service).
 
 ## Use the hosted bot
 
@@ -8,10 +26,8 @@ Atercord is a Discord bot that starts an Aternos server using commands. It can a
 
 After adding it, run `/configure` in your server.
 
-If you have any issues, join the [Apexion Discord server](https://discord.gg/ZQJWE6qv7k) and create a ticket.
-
-> [!WARNING]
-> Your Aternos account may be banned at any time. Use this software at your own risk. Read the [Terms of Service](#terms-of-service).
+> [!TIP]
+> If you have any issues, join the [Apexion Discord server](https://discord.gg/ZQJWE6qv7k) and create a ticket.
 
 ## Read this first
 
@@ -182,6 +198,15 @@ If something here is unclear, open an issue on the [GitHub repository](https://g
 ## Credits
 
 Atercord wouldn't exist without [Sleeyax's Aternos Discord Bot](https://github.com/sleeyax/aternos-discord-bot). It's the project that got me into this, and I learned a lot from using it and reading through it. Credit for the inspiration goes to him.
+
+## Star History
+
+<p align="center">
+  <a href="https://github.com/RiFiT3/Atercord-Discord-Bot/stargazers"><img src="https://img.shields.io/badge/%E2%AD%90_Star_this_repository-181717?style=for-the-badge&logo=github&logoColor=white" alt="Star this repository"></a>
+  <a href="https://star-history.com/#RiFiT3/Atercord-Discord-Bot&Date"><img src="https://img.shields.io/badge/View_Star_History-181717?style=for-the-badge&logo=github&logoColor=white" alt="View Star History"></a>
+</p>
+
+See the live chart on [Star History](https://star-history.com/#RiFiT3/Atercord-Discord-Bot&Date).
 
 ## License
 

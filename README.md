@@ -1,6 +1,6 @@
-# Apexion Discord
+# Atercord
 
-A Discord bot for an Aternos server. Start, stop, restart, and check the server without keeping the Aternos panel open.
+Atercord is a Discord bot for an Aternos server. Start, stop, restart, and check the server without keeping the Aternos panel open.
 
 ## Read this first
 

@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import zlib from 'node:zlib';
 /* ============================================================================
-   APEXION DISCORD — PUBLIC SINGLE-FILE EDITION
+   ATERCORD — PUBLIC SINGLE-FILE EDITION
    ----------------------------------------------------------------------------
    A complete Aternos Discord bot in one file.
 
@@ -1943,16 +1943,16 @@ function logFail(message) {
   console.error(`${paint(clock(), ANSI.gray)} ${paint('FAIL', ANSI.red)} ${message}`);
 }
 
-// A compact ASCII "A" mark. Each line is centred so the shape stays readable
-// even when the hosting log uses a narrow font.
+// The Atercord wordmark. Each line is centred so it stays readable in a
+// narrow hosting log.
 const BANNER_ART = [
-  '/\\',
-  '/  \\',
-  '/ /\\ \\',
-  '/ /  \\ \\',
-  '/ /____\\ \\',
-  '/_/      \\_\\',
-].map((line) => `${' '.repeat(Math.max(0, Math.floor((24 - line.length) / 2)))}${line}`);
+  ' ###  ##### ##### ####   ####  ###  ####  ####',
+  '#   #   #   #     #   # #     #   # #   # #   #',
+  '#####   #   ####  ####  #     #   # ####  #   #',
+  '#   #   #   #     # #   #     #   # # #   #   #',
+  '#   #   #   ##### #   #  ####  ###  #   # ####',
+].map((line) => line.trimEnd())
+  .map((line) => `${' '.repeat(Math.max(0, Math.floor((56 - line.length) / 2)))}${line}`);
 
 function printBanner() {
   const rule = '  ' + '='.repeat(58);
@@ -1960,7 +1960,7 @@ function printBanner() {
   console.log(paint(rule, ANSI.cyan));
   for (const line of BANNER_ART) console.log(paint(`  ${line}`, ANSI.cyan));
   console.log('');
-  console.log(paint('  APEXION DISCORD', ANSI.bold, ANSI.white));
+  console.log(paint('  Atercord', ANSI.bold, ANSI.white));
   console.log(`  ${paint('PUBLIC EDITION', ANSI.bold, ANSI.yellow)}  ${paint('Aternos server control from Discord', ANSI.gray)}`);
   console.log(paint(rule, ANSI.cyan));
   console.log('');
@@ -2451,7 +2451,7 @@ class BotManager {
       const me = await interaction.guild.members.fetchMe().catch(() => null);
       botName = me?.displayName || '';
     }
-    botName ||= 'Apexion';
+    botName ||= 'Atercord';
     const embed = new EmbedBuilder()
       .setColor(0x6366f1)
       .setTitle(`${botName} — Help`)
@@ -2478,7 +2478,7 @@ function startHealthServer() {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({
         ok: true,
-        bot: 'apexion-discord-public',
+        bot: 'atercord-discord-public',
         uptime: process.uptime(),
         memory: {
           rssMb: Math.round(memory.rss / 1048576),
@@ -2496,7 +2496,7 @@ function startHealthServer() {
       return;
     }
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end('Apexion Discord public bot is running.\n');
+    res.end('Atercord public bot is running.\n');
   });
   server.on('error', (err) => {
     logWarn(`[health] could not listen on port ${PORT}: ${err.code || err.message}`);

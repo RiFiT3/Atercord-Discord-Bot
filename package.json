@@ -1,9 +1,9 @@
 {
-  "name": "apexion-discord",
+  "name": "atercord",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Discord slash commands for an Aternos Minecraft server.",
+  "description": "Atercord - Discord slash commands for an Aternos Minecraft server.",
   "main": "index.js",
   "scripts": {
     "start": "node --max-semi-space-size=1 --optimize-for-size index.js",
@@ -23,12 +23,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/RiFiT3/APEXION-Discord-Bot.git"
+    "url": "git+https://github.com/RiFiT3/Atercord-Discord-Bot.git"
   },
   "bugs": {
-    "url": "https://github.com/RiFiT3/APEXION-Discord-Bot/issues"
+    "url": "https://github.com/RiFiT3/Atercord-Discord-Bot/issues"
   },
-  "homepage": "https://github.com/RiFiT3/APEXION-Discord-Bot#readme",
+  "homepage": "https://github.com/RiFiT3/Atercord-Discord-Bot#readme",
   "dependencies": {
     "discord.js": "^14.28.1"
   },

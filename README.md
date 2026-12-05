@@ -97,7 +97,7 @@ Keep the terminal open while the bot is running. Closing it stops the bot.
 
 Free plans change all the time, and some hosts block Aternos. If `/configure` says the session can't be verified, that host's IP is probably blocked. Try another host or a VPS.
 
-Some free hosts to try. I don't run any of them.
+Some free hosts to try:
 
 - [Pella](https://www.pella.app/free-discord-bot-hosting)
 - [KataBump](https://katabump.com/en/discord-bot-hosting)

@@ -100,7 +100,7 @@ Token and cookie are passwords. Don't post them.
 
 By using Atercord, you agree to these terms.
 
-1. **Aternos doesn't allow this.** Atercord automates the Aternos website, which breaks their terms. I'm not responsible if your account or server gets suspended or banned. Use an account you can afford to lose.
+1. **Aternos doesn't allow this.** Atercord automates the Aternos website, which breaks [their terms](https://aternos.gmbh/en/aternos/terms). I'm not responsible if your account or server gets suspended or banned. Use an account you can afford to lose.
 2. **No promises.** The bot or this repository can stop working, change, or be taken down at any time. There is no uptime guarantee.
 3. **Your cookie is your responsibility.** `/configure` keeps your `ATERNOS_SESSION` cookie in memory so the bot can log in to Aternos. A restart or `/unlink` clears it. If you use someone else's copy of the bot, you're trusting that person with the cookie. If you don't trust them, [run your own](#hosting).
 4. **No warranty.** The bot comes as-is. I can't recover a banned account, a deleted server, or a lost world.

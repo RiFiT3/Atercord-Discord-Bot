@@ -1468,7 +1468,7 @@ async function getLinkStatus(link, { force = false } = {}) {
     .then((value) => {
       // Do not let a slow request started before /start or /stop repopulate
       // the cache with the old state.
-      if (getLink(link.id) === link && (Number(link.statusEpoch) || 0) === epoch) {
+      if (value?.errorCode !== 'BUSY' && getLink(link.id) === link && (Number(link.statusEpoch) || 0) === epoch) {
         rememberStatus(link.id, value);
       }
       statusInflight.delete(link.id);
@@ -2149,9 +2149,9 @@ class BotManager {
 
   async handleCommand(interaction) {
     if (!(await this.defer(interaction))) return;
-    // Clear the last reply before answering. If it cannot be deleted the old
-    // message stays and the new one is still posted.
-    await this.deletePreviousReply(interaction);
+    // Clear the old reply in the background. Waiting for Discord to delete a
+    // message first adds a full round trip before any command starts.
+    void this.deletePreviousReply(interaction).catch(() => {});
     try {
       const user = userProfile(interaction);
       switch (interaction.commandName) {
@@ -2285,14 +2285,16 @@ class BotManager {
   async cmdStatus(interaction) {
     const link = await this.requireLink(interaction);
     if (!link) return;
-    const status = await getLinkStatus(link, { force: true });
+    const status = await getLinkStatus(link);
     if (status.errorCode === 'BUSY') {
       return this.reply(interaction, { embeds: [new EmbedBuilder()
         .setColor(0xf59e0b)
         .setTitle('⏳ Bot Busy')
         .setDescription('Lots of users are checking servers right now. Please try again in a few seconds.')] });
     }
-    await syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
+    // Uploading head emojis is cosmetic and can take a round trip. Do it in
+    // the background so the status reply is not held up by it.
+    void syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
     const embed = statusEmbed(link, status, interaction.guildId);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
@@ -2317,7 +2319,7 @@ class BotManager {
   async cmdPlayers(interaction) {
     const link = await this.requireLink(interaction);
     if (!link) return;
-    const status = await getLinkStatus(link, { force: true });
+    const status = await getLinkStatus(link);
     if (status.errorCode === 'BUSY') {
       return this.reply(interaction, { embeds: [new EmbedBuilder()
         .setColor(0xf59e0b)
@@ -2351,12 +2353,13 @@ class BotManager {
           : `${editionAddress(displayAddress(link), { ...link, ...status })} is not online right now (${status.rawStatus || status.label}).`)] });
     }
     const list = status.players?.list || [];
-    await syncHeadEmojis(this.client, list, this.client.token, interaction.guild).catch(() => {});
+    void syncHeadEmojis(this.client, list, this.client.token, interaction.guild).catch(() => {});
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle('👥 Players')
       .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
       .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
+      .setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` })
       .setTimestamp();
     const headCards = headCardEmbeds(list, interaction.guildId);
     return this.reply(interaction, { embeds: [embed, ...headCards] });

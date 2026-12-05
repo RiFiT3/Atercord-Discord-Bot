@@ -23,6 +23,8 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 
 Replies are private. Run `/configure` again to switch servers.
 
+`/status` and `/players` reuse the last check for up to 45 seconds so they reply fast. `/start`, `/stop`, and `/restart` clear that cache.
+
 ## Setup
 
 You need Node.js 20+, a Discord bot, and an Aternos account with a server.

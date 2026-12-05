@@ -1943,26 +1943,85 @@ function logFail(message) {
   console.error(`${paint(clock(), ANSI.gray)} ${paint('FAIL', ANSI.red)} ${message}`);
 }
 
-// The Atercord wordmark. Each line is centred so it stays readable in a
-// narrow hosting log.
+// The Atercord wordmark and its colour gradient.
+const BANNER_WIDTH = 64;
+const ESC = String.fromCharCode(27);
+const GRADIENT_STOPS = [
+  [34, 211, 238],
+  [59, 130, 246],
+  [168, 85, 247],
+  [244, 114, 182],
+];
+
+function gradientAt(t) {
+  const scaled = Math.min(1, Math.max(0, t)) * (GRADIENT_STOPS.length - 1);
+  const index = Math.min(GRADIENT_STOPS.length - 2, Math.floor(scaled));
+  const local = scaled - index;
+  const from = GRADIENT_STOPS[index];
+  const to = GRADIENT_STOPS[index + 1];
+  return [
+    Math.round(from[0] + (to[0] - from[0]) * local),
+    Math.round(from[1] + (to[1] - from[1]) * local),
+    Math.round(from[2] + (to[2] - from[2]) * local),
+  ];
+}
+
+function gradientLine(text, row = 0, rows = 1, bold = false) {
+  if (!COLOR_ENABLED) return String(text);
+  const chars = Array.from(String(text));
+  if (!chars.length) return '';
+  let result = bold ? ANSI.bold : '';
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    if (ch === ' ') {
+      result += ch;
+      continue;
+    }
+    const x = chars.length > 1 ? i / (chars.length - 1) : 0;
+    const y = rows > 1 ? row / (rows - 1) : 0;
+    const color = gradientAt(x * 0.65 + y * 0.35);
+    result += ESC + '[38;2;' + color[0] + ';' + color[1] + ';' + color[2] + 'm' + ch;
+  }
+  return result + ANSI.reset;
+}
+
+function centered(plainWidth, colored) {
+  return ' '.repeat(Math.max(0, Math.floor((BANNER_WIDTH - plainWidth) / 2))) + colored;
+}
+
+// A 5x7 pixel wordmark. The spaces between the blocks keep each letter
+// readable while the gradient moves diagonally across the whole mark.
 const BANNER_ART = [
-  ' ###  ##### ##### ####   ####  ###  ####  ####',
-  '#   #   #   #     #   # #     #   # #   # #   #',
-  '#####   #   ####  ####  #     #   # ####  #   #',
-  '#   #   #   #     # #   #     #   # # #   #   #',
-  '#   #   #   ##### #   #  ####  ###  #   # ####',
-].map((line) => line.trimEnd())
-  .map((line) => `${' '.repeat(Math.max(0, Math.floor((56 - line.length) / 2)))}${line}`);
+  ' ███   █████  █████  ████    ████   ███   ████   ████',
+  '█   █    █    █      █   █  █      █   █  █   █  █   █',
+  '█   █    █    █      █   █  █      █   █  █   █  █   █',
+  '█████    █    ████   ████   █      █   █  ████   █   █',
+  '█   █    █    █      █ █    █      █   █  █ █    █   █',
+  '█   █    █    █      █  █   █      █   █  █  █   █   █',
+  '█   █    █    █████  █   █   ████   ███   █   █  ████',
+];
 
 function printBanner() {
-  const rule = '  ' + '='.repeat(58);
+  const rule = '─'.repeat(BANNER_WIDTH);
+  const title = 'Atercord';
+  const badge = 'PUBLIC EDITION';
+  const tagline = 'Aternos server control from Discord';
+  const subtitle = badge + '   ' + tagline;
+  const coloredSubtitle = paint(badge, ANSI.bold, ANSI.yellow) + '   ' + paint(tagline, ANSI.gray);
+  const artWidth = Math.max(...BANNER_ART.map((line) => line.length));
+
   console.log('');
-  console.log(paint(rule, ANSI.cyan));
-  for (const line of BANNER_ART) console.log(paint(`  ${line}`, ANSI.cyan));
+  console.log(centered(BANNER_WIDTH, gradientLine(rule, 0, 1)));
   console.log('');
-  console.log(paint('  Atercord', ANSI.bold, ANSI.white));
-  console.log(`  ${paint('PUBLIC EDITION', ANSI.bold, ANSI.yellow)}  ${paint('Aternos server control from Discord', ANSI.gray)}`);
-  console.log(paint(rule, ANSI.cyan));
+  BANNER_ART.forEach((line, row) => {
+    const padded = line.padEnd(artWidth);
+    console.log(centered(artWidth, gradientLine(padded, row, BANNER_ART.length)));
+  });
+  console.log('');
+  console.log(centered(title.length, gradientLine(title, 0, 1, true)));
+  console.log(centered(subtitle.length, coloredSubtitle));
+  console.log('');
+  console.log(centered(BANNER_WIDTH, gradientLine(rule, 0, 1)));
   console.log('');
 }
 
@@ -2029,6 +2088,7 @@ class BotManager {
     this.client = null;
     this.pending = new Map();
     this.lastReplies = new Map();
+    this.pendingReplyCleanups = new WeakMap();
   }
 
   async start() {
@@ -2164,7 +2224,9 @@ class BotManager {
 
     // A public (non-ephemeral) bot reply can still be removed through the
     // channel after its interaction token expired. Ephemeral messages return
-    // 10008 here, which is harmless and deliberately ignored.
+    // 10008 here, which is harmless and deliberately ignored. @original
+    // only works through the interaction webhook, never through a channel.
+    if (previous.messageId === '@original') return;
     try {
       const channel = interaction.channel
         || (previous.channelId && interaction.client?.channels?.fetch
@@ -2179,8 +2241,15 @@ class BotManager {
   }
 
   rememberReply(interaction, message) {
-    const messageId = message?.id || message?.message?.id;
-    if (!messageId || !interaction?.token || !interaction.applicationId) return;
+    // editReply normally returns a Message, but some discord.js versions
+    // wrap it in an interaction callback response. @original is also valid
+    // for interaction webhook edits/deletes, so it is a safe fallback.
+    const messageId = message?.id
+      || message?.message?.id
+      || message?.resource?.message?.id
+      || '@original';
+    const applicationId = interaction?.applicationId || interaction?.client?.application?.id;
+    if (!interaction?.token || !applicationId) return;
     const now = Date.now();
     // Interaction tokens live for 15 minutes; anything older can no longer be
     // removed, so forget it before adding the new reply.
@@ -2188,7 +2257,7 @@ class BotManager {
       if (now - previous.at > 14.5 * 60_000) this.lastReplies.delete(key);
     }
     this.lastReplies.set(this.replyKey(interaction), {
-      applicationId: interaction.applicationId,
+      applicationId,
       token: interaction.token,
       messageId,
       channelId: interaction.channelId || null,
@@ -2202,6 +2271,14 @@ class BotManager {
   // Reply on the interaction that was just used, then drop the previous reply
   // so one command leaves one message in the channel.
   async reply(interaction, payload) {
+    // Wait for the old reply to be removed before posting the new one. The
+    // cleanup starts right after defer, so commands that wait on Aternos
+    // normally have nothing left to wait for here.
+    const cleanup = this.pendingReplyCleanups?.get(interaction);
+    if (cleanup) {
+      this.pendingReplyCleanups.delete(interaction);
+      await cleanup;
+    }
     let message = null;
     try {
       if (interaction.deferred || interaction.replied) message = await interaction.editReply(payload);
@@ -2218,9 +2295,10 @@ class BotManager {
 
   async handleCommand(interaction) {
     if (!(await this.defer(interaction))) return;
-    // Clear the old reply in the background. Waiting for Discord to delete a
-    // message first adds a full round trip before any command starts.
-    void this.deletePreviousReply(interaction).catch(() => {});
+    // Start clearing the old reply immediately, but do not block the command
+    // itself. reply() waits for this promise only if it is still pending.
+    const cleanup = this.deletePreviousReply(interaction).catch(() => {});
+    this.pendingReplyCleanups.set(interaction, cleanup);
     try {
       const user = userProfile(interaction);
       switch (interaction.commandName) {
@@ -2460,8 +2538,6 @@ class BotManager {
         { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/unlink` `/help`' },
         { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
         { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. The chosen server replaces the previous link.' },
-        { name: 'Lightweight edition', value: 'This public bot has no database and writes no data files. Links and cookies live in RAM, caches are bounded, and everything disappears when the bot restarts; run `/configure` again after a restart.' },
-        { name: 'Hosting note', value: 'Aternos can block datacenter IPs. The bot uses a browser TLS fingerprint automatically; if `/configure` still says Aternos is rate limiting, use a VPS or a different network.' },
       )
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });

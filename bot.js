@@ -2024,8 +2024,8 @@ function truecolor(text, rgb, bold = false) {
 
 function printBanner() {
   const rule = '─'.repeat(BANNER_WIDTH);
-  const tagline = 'Run your Aternos server from Discord';
-  const coloredSubtitle = truecolor(tagline, [148, 163, 184], true);
+  const caption = 'Atercord';
+  const coloredCaption = truecolor(caption, [148, 163, 184], true);
   const artWidth = Math.max(...BANNER_ART.map((line) => line.length));
 
   console.log('');
@@ -2036,7 +2036,7 @@ function printBanner() {
     console.log(centered(artWidth, gradientLine(padded, row, BANNER_ART.length)));
   });
   console.log('');
-  console.log(centered(tagline.length, coloredSubtitle));
+  console.log(centered(caption.length, coloredCaption));
   console.log('');
   console.log(centered(BANNER_WIDTH, gradientLine(rule, 0, 1)));
   console.log('');

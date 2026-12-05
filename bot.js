@@ -164,13 +164,19 @@ function stripStatusBadge(value) {
     .replace(/\s+/g, ' ')
     .trim();
 }
+// Aternos appends a loader version to some Java cards, for example
+// "Fabric 26.2 (0.20.1)". The loader number is not useful in the bot's status.
+const LOADER_SUFFIX = /\s*\(\s*\d[\d.]*\s*\)\s*$/;
+function stripLoaderSuffix(value) {
+  return String(value || '').replace(LOADER_SUFFIX, '').trim();
+}
 function cleanVersion(value) {
-  const clean = stripStatusBadge(value);
+  const clean = stripLoaderSuffix(stripStatusBadge(value));
   if (!clean || STATUS_WORDS.test(clean.replace(/[.\s]+$/, '').trim())) return '';
   return clean;
 }
 function cleanSoftware(value) {
-  const clean = stripStatusBadge(value);
+  const clean = stripLoaderSuffix(stripStatusBadge(value));
   if (!clean || STATUS_WORDS.test(clean.replace(/[.\s]+$/, '').trim())) return '';
   return clean;
 }
@@ -1536,7 +1542,9 @@ function statusEmbed(link, status, guildId = null) {
             : statusLabel(status.status, status.rawStatus)
     )
     .addFields({ name: 'Players', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true });
-  if (status.software || status.version) embed.addFields({ name: 'Software', value: `${status.software || 'Java'} ${status.version || ''}`.trim(), inline: true });
+  const software = cleanSoftware(status.software || '');
+  const version = cleanVersion(status.version || '');
+  if (software || version) embed.addFields({ name: 'Software', value: `${software || 'Java'} ${version}`.trim(), inline: true });
   if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
   if (status.online && status.players?.list?.length) {
     embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list, guildId).join('\n').slice(0, 1000) });
@@ -1615,7 +1623,7 @@ function headEmoji(name, guildId = null) {
 // The global emoji slot limit means this work is naturally serialized. Keep a
 // small bounded queue so a traffic spike cannot leave thousands of upload
 // promises (and their player-name arrays) waiting in memory. Commands beyond
-// the limit still render player heads through the card fallback.
+// the limit use the neutral head icon instead of holding up the reply.
 const HEAD_QUEUE_LIMIT = Math.max(1, Math.min(128, Number(process.env.HEAD_QUEUE_LIMIT) || 24));
 let headEmojiQueue = Promise.resolve();
 let headEmojiQueueDepth = 0;
@@ -1871,21 +1879,6 @@ async function downloadHead(name) {
 function playerLines(names, guildId = null) {
   const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
   return unique.map((name) => (headEmoji(name, guildId) ? `${headEmoji(name, guildId)} ${name}` : `👤 ${name}`));
-}
-
-// Last-resort face rendering for servers where neither application nor guild
-// emoji upload is allowed. Discord renders an embed author icon without any
-// bot permission or file upload, so the face still appears beside the name.
-function headCardEmbeds(names, guildId = null) {
-  const missing = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))]
-    .filter((name) => !headEmoji(name, guildId))
-    .slice(0, 9);
-  return missing.map((name) => new EmbedBuilder()
-    .setColor(0x2b2d31)
-    .setAuthor({
-      name,
-      iconURL: `https://mc-heads.net/avatar/${encodeURIComponent(name)}/64`,
-    }));
 }
 
 // ---------------------------------------------------------------------------
@@ -2454,15 +2447,14 @@ class BotManager {
         .setTitle('⏳ Bot Busy')
         .setDescription('Lots of users are checking servers right now. Please try again in a few seconds.')] });
     }
-    // Uploading head emojis is cosmetic and can take a round trip. Do it in
-    // the background so the status reply is not held up by it.
-    void syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
+    // Wait for the face emoji tokens so the player names render inline. This
+    // avoids sending a second message just to show the same heads as images.
+    await syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
     const embed = statusEmbed(link, status, interaction.guildId);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
     );
-    const headCards = headCardEmbeds(status.players?.list || [], interaction.guildId);
-    return this.reply(interaction, { embeds: [embed, ...headCards], components: [row] });
+    return this.reply(interaction, { embeds: [embed], components: [row] });
   }
 
   async handleCopyAddress(interaction) {
@@ -2515,7 +2507,8 @@ class BotManager {
           : `${editionAddress(displayAddress(link), { ...link, ...status })} is not online right now (${status.rawStatus || status.label}).`)] });
     }
     const list = status.players?.list || [];
-    void syncHeadEmojis(this.client, list, this.client.token, interaction.guild).catch(() => {});
+    // Wait for the face emoji tokens so the player names render inline.
+    await syncHeadEmojis(this.client, list, this.client.token, interaction.guild).catch(() => {});
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle('👥 Players')
@@ -2523,8 +2516,7 @@ class BotManager {
       .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
       .setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` })
       .setTimestamp();
-    const headCards = headCardEmbeds(list, interaction.guildId);
-    return this.reply(interaction, { embeds: [embed, ...headCards] });
+    return this.reply(interaction, { embeds: [embed] });
   }
 
   async cmdUnlink(interaction) {

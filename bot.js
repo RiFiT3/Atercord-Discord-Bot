@@ -32,12 +32,17 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
-/*  ╔════════════════════════════════════════════════════════════════════════╗
-    ║                                                                        ║
-    ║                  PASTE BOT TOKEN INSIDE THIS BOX ONLY                  ║
-    ║                                                                        ║
-    ║                                                                        ║
-    ╚════════════════════════════════════════════════════════════════════════╝
+/*  ╔══════════════════════════════════════════════════════════════════════════════════════════════╗
+    ║
+    ║  PASTE BOT TOKEN ON A LINE BELOW THIS MESSAGE.
+    ║
+    ║  The right side is open so a long token cannot push the border out.
+    ║
+    ║  TOKEN:
+    ║
+    ║
+    ║
+    ╚══════════════════════════════════════════════════════════════════════════════════════════════╝
 */
 // Accept a token with labels, quotes, spaces, or extra text around it. The box
 // at the top is the intended place, but .env/token files and environment

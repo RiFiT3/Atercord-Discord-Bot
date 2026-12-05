@@ -82,7 +82,7 @@ These are 64-bit packages. If macOS blocks the start file, right-click it and ch
 
 ## Token
 
-The start files ask for the token and set `BOT_TOKEN` for that terminal. If you run the bot manually, set `BOT_TOKEN` or paste the token on one of the empty lines inside the box at the top of `bot.js`. Keep it inside the box only. Labels, quotes, and spaces don't matter.
+The start files ask for the token and set `BOT_TOKEN` for that terminal. If you run the bot manually, set `BOT_TOKEN` or paste the token after `TOKEN:` (or on one of the empty lines) inside the box at the top of `bot.js`. Keep it inside the box only. Labels, quotes, and spaces don't matter.
 
 For hosting panels, add `BOT_TOKEN=your-token-here` as an environment variable. `DISCORD_TOKEN` and `DISCORD_BOT_TOKEN` also work. You can also put it in `.env`, `token.txt`, `token`, or `bot-token.txt`.
 

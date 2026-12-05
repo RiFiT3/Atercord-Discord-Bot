@@ -35,19 +35,19 @@ You need Node.js 20+, a Discord bot, and an Aternos account with a server.
 1. Create an application at https://discord.com/developers/applications and add a bot.
 2. Copy the token from **Bot > Reset Token**.
 3. Invite it with the `bot` and `applications.commands` scopes.
-4. Put the token in `bot.js` (see below), or set `BOT_TOKEN`.
-5. Run `npm install` and then `npm start`.
+4. Set `BOT_TOKEN`, or use `start-windows.bat` / `start.sh` from [Hosting](#hosting).
+5. Run `npm install` and `npm start` if you're not using a starter script.
 6. Run `/configure` in Discord with your Aternos cookie.
 
 Slash commands can take a few minutes to appear the first time.
 
 ## Releases
 
-Packaged source is on the [Releases](https://github.com/RiFiT3/Atercord-Discord-Bot/releases) page. Download the `.zip` or `.tar.gz`, run `npm install`, add your token, then `npm start`. These are source packages, not standalone executables, so Node.js 20+ is still required. Use the `.md5` file if you want to check the download.
+Download the `.zip` or `.tar.gz` from [Releases](https://github.com/RiFiT3/Atercord-Discord-Bot/releases). Windows users can run `start-windows.bat` inside the folder; macOS/Linux users can run `./start.sh`. Both install dependencies and ask for your bot token. These are source packages, not standalone executables, so Node.js 20+ is still required. Use the `.md5` file if you want to check the download.
 
 ## Token
 
-Paste the token on one of the empty lines inside the box at the top of `bot.js`. Keep it inside the box only. Labels, quotes, and spaces don't matter.
+The starter scripts ask for the token and set `BOT_TOKEN` for that terminal. If you run the bot manually, set `BOT_TOKEN` or paste the token on one of the empty lines inside the box at the top of `bot.js`. Keep it inside the box only. Labels, quotes, and spaces don't matter.
 
 For hosting panels, add `BOT_TOKEN=your-token-here` as an environment variable. `DISCORD_TOKEN` and `DISCORD_BOT_TOKEN` also work. You can also put it in `.env`, `token.txt`, `token`, or `bot-token.txt`.
 
@@ -65,17 +65,62 @@ The cookie is a password. It stays in RAM and is cleared by `/unlink` or a resta
 
 ## Hosting
 
-No database. A restart clears links and cookies, so everyone runs `/configure` again.
+You can run Atercord on your own computer or on a host. It's a single Node.js process and it doesn't use a database. Links and Aternos cookies stay in memory, so a restart means everyone runs `/configure` again. That's expected.
 
-Aternos blocks some hosts. If the session can't be verified, try a VPS or another network.
+### Run it on your own PC
 
-Run one instance per token. Two copies will fight over slash commands.
+Works on Windows, macOS, and Linux.
 
-Health check: `GET /health` on `SERVER_PORT`, then `PORT`, then `3000`. It shows memory and queue counts.
+1. Install Node.js 20 or newer from https://nodejs.org. The installer comes with npm.
+2. Download the latest release and extract it, or clone the repo and open a terminal in the project folder.
+3. Run `npm install` once.
+4. Start the bot:
+   - **Windows:** double-click `start-windows.bat`. It asks for your Discord bot token and starts the bot.
+   - **macOS/Linux:** run `./start.sh`. If it says permission denied, run `chmod +x start.sh` first.
+   - **Manual:** set `BOT_TOKEN` and run `npm start`.
+5. After it connects, the console prints an invite link. Open it and invite the bot with the `bot` and `applications.commands` scopes.
+6. Run `/configure` in Discord with your `ATERNOS_SESSION` cookie.
 
-Start with `npm start` or `node bot.js`.
+Keep the terminal open while the bot is running. Closing it stops the bot.
 
-Under heavy load, extra commands get a "bot busy" reply instead of crashing.
+### Run it on a free host
+
+Free plans change all the time, and some hosts block Aternos. If `/configure` says the session can't be verified, that host's IP is probably blocked. Try another host or a VPS.
+
+These are free or free-tier hosts that work with Node.js Discord bots. I don't run any of them, so check the current limits and terms before signing up.
+
+| Host | Free plan | Watch out for |
+| --- | --- | --- |
+| [Pella](https://www.pella.app/free-discord-bot-hosting) | 100 MB RAM, Node.js, no card | 100 MB is tight for a Discord bot. It may restart under load. |
+| [KataBump](https://katabump.com/en/discord-bot-hosting) | About 308 MB RAM, Node.js, no card | Renew the free server every 4 days. |
+| [Bot-Hosting.net](https://bot-hosting.net/discord-bot-hosting) | 256 MB RAM, Node.js, no card | Renew every 4 days. |
+| [Wispbyte](https://wispbyte.com/) | Free 24/7, Node.js, no card | Check the current RAM limit. |
+| [SillyDev](https://sillydev.co.uk/discord-bot-hosting) | 256 MB RAM, 1 GB disk, no card | No renewals. A server unused for 7 days can be removed. |
+| [Daki](https://daki.cc/products/free-bot-hosting) | 512 MB RAM, Node.js | Free runtime is topped up by watching short ads. |
+| [FPS.ms](https://fps.ms/free-discord-bot-hosting) | 128 MB RAM, Node.js | Renew every day. 128 MB is tight. |
+| [Lunafy](https://lunafy.run/en/discord-bot-hosting) | 256 MB RAM, Node.js | Renew every 7 days. |
+| [Discloud](https://discloud.com/) | Free plan, Node.js | Needs its own `discloud.config`. Free plan has limits. |
+| [Railway](https://railway.com/) | 30-day trial, then a limited free plan | The trial isn't permanent. Free services can sleep. |
+| [Oracle Cloud Always Free](https://www.oracle.com/cloud/free/) | A small VPS, 24/7 | Not one-click. You set up Linux, Node.js, and a process manager yourself. Card verification is required. |
+
+Free host setup:
+
+1. Upload the release `.zip` or connect the GitHub repo.
+2. Pick Node.js 20 or newer. Use `npm start` as the start command (or `node index.js`). If the host asks for an install command, use `npm install`.
+3. Put `BOT_TOKEN` in the host's environment variables or secrets. Don't paste the token into `bot.js`.
+4. If the host requires an open port or health check, set `PORT` and use `/health`. Many bot hosts don't need a port.
+5. Start it and copy the invite link from the logs.
+6. Run `/configure` in Discord.
+
+A few things that apply everywhere:
+
+- Use 256 MB RAM or more if you can. 100–128 MB may work because the start script uses low-memory Node flags, but it's close.
+- Run one copy per token. Two copies will fight over slash commands.
+- Free hosts restart containers. That clears links and cookies, so everyone runs `/configure` again.
+- A small VPS is more reliable than free panels if you want the bot online all the time.
+- Only give a host your bot token. Never give it your Discord password or Aternos password. The Aternos cookie goes in `/configure`, not in the hosting panel.
+
+The health server listens on `SERVER_PORT`, then `PORT`, then `3000`. Under heavy load, extra commands get a "bot busy" reply instead of crashing.
 
 ## Config
 

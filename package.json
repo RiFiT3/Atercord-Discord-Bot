@@ -1,6 +1,6 @@
 {
   "name": "atercord",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "Discord bot that starts an Aternos server using commands.",

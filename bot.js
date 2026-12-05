@@ -34,11 +34,11 @@ import { pathToFileURL } from 'node:url';
 
 /*  ╔══════════════════════════════════════════════════════════════════════════════════════════════╗
     ║
-    ║  PASTE BOT TOKEN ON A LINE BELOW THIS MESSAGE.
+    ║  PASTE BOT TOKEN ANYWHERE INSIDE THIS BOX.
     ║
-    ║  The right side is open so a long token cannot push the border out.
     ║
-    ║  TOKEN:
+    ║
+    ║
     ║
     ║
     ║

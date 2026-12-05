@@ -41,24 +41,16 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
-/* +--------------------------------------------------------------------------+
-   |                                                                          |
-   |         >>>  PASTE YOUR DISCORD BOT TOKEN ON ANY LINE BELOW  <<<         |
-   |                                                                          |
-   |       Any line, any position. Labels, quotes, and spaces are fine.       |
-   |                                                                          |
-   |               PRIVATE TEST COPY - TOKEN IS FILLED IN BELOW               |
-   |                                                                          |
-   | REDACTED_DISCORD_TOKEN |
-   |                                                                          |
-   +--------------------------------------------------------------------------+
-   */
-const INLINE_BOT_TOKEN = 'PASTE_YOUR_DISCORD_BOT_TOKEN_HERE'; // optional exact slot
-const TOKEN_PLACEHOLDER_RE = /^(?:PASTE_YOUR_DISCORD_BOT_TOKEN_HERE|<your real token>)$/;
-// Accept a token pasted with labels, quotes, spaces, or extra text around it.
-// This lets people paste into the box, into any line of .env/token.txt, into a
-// comment anywhere in this file, or into the hosting panel without having to
-// match an exact format.
+/*  ╔════════════════════════════════════════════════════════════════════════╗
+    ║                                                                        ║
+    ║                  PASTE BOT TOKEN INSIDE THIS BOX ONLY                  ║
+    ║                                                                        ║
+    ║                                                                        ║
+    ╚════════════════════════════════════════════════════════════════════════╝
+*/
+// Accept a token with labels, quotes, spaces, or extra text around it. The box
+// at the top is the intended place, but .env/token files and environment
+// variables work too.
 const TOKEN_PATTERN = /(?:mfa\.[A-Za-z0-9_-]{80,}|[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40})/;
 const TOKEN_PATTERN_GLOBAL = new RegExp(TOKEN_PATTERN.source, 'g');
 
@@ -81,7 +73,8 @@ function tokenFromFiles() {
 }
 
 function tokenFromSource() {
-  // Last resort: a token pasted anywhere into a comment or string in this file.
+  // Last resort: a token pasted into the box at the top of this file, or into
+  // any other comment or string in this file.
   try {
     const source = fs.readFileSync(new URL(import.meta.url), 'utf8');
     const matches = source.match(TOKEN_PATTERN_GLOBAL);
@@ -92,11 +85,7 @@ function tokenFromSource() {
 }
 
 const ENV_BOT_TOKEN = cleanTokenText(process.env.DISCORD_TOKEN || process.env.DISCORD_BOT_TOKEN || process.env.BOT_TOKEN || '');
-const INLINE_TOKEN = cleanTokenText(INLINE_BOT_TOKEN);
-// Compare against a literal pattern, never against the editable constant, so
-// pasting a real token cannot make the bot reject its own value.
-const BOT_TOKEN = (TOKEN_PLACEHOLDER_RE.test(INLINE_TOKEN) ? '' : INLINE_TOKEN)
-  || ENV_BOT_TOKEN
+const BOT_TOKEN = ENV_BOT_TOKEN
   || tokenFromFiles()
   || tokenFromSource();
 

@@ -40,11 +40,11 @@ Slash commands can take a few minutes to appear the first time.
 
 ## Token
 
-Paste the token anywhere in the box at the top of `bot.js`. Any line, any position. Labels, quotes, and spaces don't matter.
+Paste the token on one of the empty lines inside the box at the top of `bot.js`. Keep it inside the box only. Labels, quotes, and spaces don't matter.
 
 You can also put it in `.env`, `token.txt`, `token`, or `bot-token.txt`, or set `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, or `BOT_TOKEN` in the host panel.
 
-This test copy has a token in the box. Keep the repo private. If it goes public, reset the token in the Discord Developer Portal. Removing it from the latest commit won't erase git history.
+This copy does not include a token. Keep the repo private. If it goes public or is shared, reset the token in the Discord Developer Portal. Removing it from the latest commit won't erase git history, so previous commits may still contain an old token.
 
 ## Aternos cookie
 

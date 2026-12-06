@@ -246,7 +246,7 @@ async function ensureEditionEmojis(client) {
   }
   // The same fetch also warms the skin-head catalog. Without this, the first
   // chat from every new player waits for another emoji listing.
-  cacheAppHeadEmojiCatalog(existing);
+  cacheAppHeadEmojiCatalog(existing, client);
   for (const item of EDITION_EMOJI_FILES) {
     let emoji = existing.find((candidate) => candidate.name === item.name);
     if (!emoji) {
@@ -2096,22 +2096,62 @@ const guildHeadEmojis = new Map();
 // Application emoji names are stable, so list them once per process instead of
 // fetching (and deleting old faces) on every new player's first chat.
 let appHeadEmojiCatalog = null;
+// New players need one uploaded emoji per skin for a square inline head in a
+// normal text message. Keep a small rolling set so that support never grows
+// without bound and eventually fills the application's emoji slots.
+const HEAD_STORAGE_LIMIT = Math.max(8, Math.min(2000, Number(process.env.HEAD_STORAGE_LIMIT) || 64));
+const appHeadEmojiObjects = new Map();
+let headPruneRunning = false;
 
-function cacheAppHeadEmojiCatalog(existing) {
+async function pruneAppHeadEmojis(client) {
+  if (!client || headPruneRunning || !client?.application?.emojis) return;
+  const emojis = [...appHeadEmojiObjects.values()];
+  if (emojis.length <= HEAD_STORAGE_LIMIT) return;
+  emojis.sort((a, b) => (Number(a.createdTimestamp) || 0) - (Number(b.createdTimestamp) || 0));
+  const excess = Math.min(emojis.length - HEAD_STORAGE_LIMIT, 4);
+  headPruneRunning = true;
+  try {
+    for (const emoji of emojis.slice(0, excess)) {
+      const name = String(emoji.name || '').toLowerCase();
+      try {
+        await emoji.delete('Atercord rolling player-head cache');
+      } catch (err) {
+        if (err?.code !== 10014) console.warn('[bot] could not prune cached ' + emoji.name + ' face: ' + (err?.message || err));
+      }
+      appHeadEmojiObjects.delete(name);
+      appHeadEmojiCatalog?.delete(name);
+      for (const [key, token] of headEmojis) {
+        if (token.endsWith(':' + emoji.id + '>')) headEmojis.delete(key);
+      }
+    }
+  } finally {
+    headPruneRunning = false;
+  }
+  if (appHeadEmojiObjects.size > HEAD_STORAGE_LIMIT) {
+    const timer = setTimeout(() => { void pruneAppHeadEmojis(client); }, 2000);
+    timer.unref?.();
+  }
+}
+
+function cacheAppHeadEmojiCatalog(existing, client = null) {
   // A failed listing must not look like a confirmed empty catalog; otherwise
   // the bot would stop retrying and every existing face would become a
   // rejected duplicate upload.
   if (!existing?.values) return appHeadEmojiCatalog;
   appHeadEmojiCatalog = new Map();
+  appHeadEmojiObjects.clear();
   for (const emoji of existing.values()) {
     if (/^hd5_/.test(emoji.name)) {
-      appHeadEmojiCatalog.set(String(emoji.name).toLowerCase(), '<:' + emoji.name + ':' + emoji.id + '>');
+      const name = String(emoji.name).toLowerCase();
+      appHeadEmojiCatalog.set(name, '<:' + emoji.name + ':' + emoji.id + '>');
+      appHeadEmojiObjects.set(name, emoji);
     } else if (/^(head_|hd2_|hd3_|hd4_)/.test(emoji.name)) {
       // Remove faces from old naming schemes. This is best-effort; a failed
       // delete never blocks chat.
       emoji.delete().catch((err) => console.warn('[bot] could not remove old ' + emoji.name + ' face: ' + (err?.message || err)));
     }
   }
+  void pruneAppHeadEmojis(client);
 }
 
 function guildHeadKey(guildId, name) {
@@ -2190,15 +2230,15 @@ async function syncHeadEmojis(client, names, token = '', guild = null) {
 // upload is still running. This keeps the first message quick and avoids
 // duplicate emoji uploads during a burst.
 const headFetches = new Map();
-function ensureHeadEmoji(name, guildId, guild) {
+function ensureHeadEmoji(name, guildId, guild, client = activeClient, uploader = syncHeadEmojis) {
   const remaining = cleanPlayerName(name);
-  if (!remaining || !activeClient) return Promise.resolve('');
+  if (!remaining || !client) return Promise.resolve('');
   const cached = headEmoji(remaining, guildId);
   if (cached) return Promise.resolve(cached);
   const key = String(guildId || '') + ':' + remaining.toLowerCase();
   const running = headFetches.get(key);
   if (running) return running;
-  const task = syncHeadEmojis(activeClient, [remaining], activeClient.token, guild)
+  const task = uploader(client, [remaining], client.token, guild)
     .then(() => headEmoji(remaining, guildId) || '')
     .catch(() => '')
     .finally(() => headFetches.delete(key));
@@ -2217,7 +2257,7 @@ async function syncHeadEmojisInner(client, names, guild = null) {
       console.warn(`[bot] could not read application emojis: ${err?.code || err?.message}`);
       return null;
     });
-    cacheAppHeadEmojiCatalog(existing);
+    cacheAppHeadEmojiCatalog(existing, client);
   }
 
   const byToken = appHeadEmojiCatalog || new Map();
@@ -2250,6 +2290,7 @@ async function syncHeadEmojisInner(client, names, guild = null) {
       const token = `<:${emoji.name}:${emoji.id}>`;
       rememberHeadEmoji(headEmojis, name.toLowerCase(), token);
       appHeadEmojiCatalog?.set(String(emoji.name).toLowerCase(), token);
+      appHeadEmojiObjects.set(String(emoji.name).toLowerCase(), emoji);
       created += 1;
     } catch (err) {
       // The face may already exist from an earlier run even though the startup
@@ -2259,7 +2300,7 @@ async function syncHeadEmojisInner(client, names, guild = null) {
       if (app?.emojis?.fetch) {
         const existing = await app.emojis.fetch().catch(() => null);
         if (existing) {
-          cacheAppHeadEmojiCatalog(existing);
+          cacheAppHeadEmojiCatalog(existing, client);
           const token = appHeadEmojiCatalog?.get(emojiTokenName(name));
           if (token) {
             rememberHeadEmoji(headEmojis, name.toLowerCase(), token);
@@ -2302,7 +2343,10 @@ async function syncHeadEmojisInner(client, names, guild = null) {
       }
     }
   }
-  if (created) console.log(`[bot] uploaded ${created} player face emoji`);
+  if (created) {
+    console.log(`[bot] uploaded ${created} player face emoji`);
+    void pruneAppHeadEmojis(client);
+  }
   return { created };
 }
 
@@ -2860,6 +2904,43 @@ function chunkConsoleChats(chats, showHeads, guildId) {
   return chunks;
 }
 
+function consoleChatContent(chunk, showHeads, guildId) {
+  // A head added after the first send can push a near-limit batch over
+  // Discord's 2000-character cap. Keep every chat line and use plain names
+  // for that batch instead of truncating the last message.
+  const plain = chunk.map((chat) => consoleChatLine(chat, false, guildId)).join('\n').slice(0, 2000);
+  if (!showHeads) return plain;
+  const headed = chunk.map((chat) => consoleChatLine(chat, true, guildId)).join('\n');
+  return headed.length <= 2000 ? headed : plain;
+}
+
+async function refreshConsoleChatHeads(link, sent, client = activeClient, uploader = syncHeadEmojis) {
+  if (!sent.length || !client) return;
+  const latest = getGuildSettings(link.guildId);
+  if (!latest.playerHeads) return;
+
+  const names = [...new Set(sent
+    .flatMap((item) => item.chunk)
+    .map((chat) => cleanPlayerName(chat.player))
+    .filter(Boolean))]
+    .filter((name) => !headEmoji(name, link.guildId));
+  if (!names.length) return;
+
+  const guild = client.guilds.cache.get(String(link.guildId)) || null;
+  await Promise.all(names.map((name) => ensureHeadEmoji(name, link.guildId, guild, client, uploader)));
+
+  const settings = getGuildSettings(link.guildId);
+  if (!settings.playerHeads) return;
+  for (const item of sent) {
+    if (!item.message || item.message.deleted) continue;
+    const content = consoleChatContent(item.chunk, settings.playerHeads, link.guildId);
+    if (content === item.content) continue;
+    await item.message.edit({ content, allowedMentions: { parse: [] } }).catch((err) => {
+      if (err?.code !== 10008) console.warn('[console] could not add chat head: ' + (err?.message || err));
+    });
+  }
+}
+
 async function relayConsoleChats(link, chats) {
   if (!chats?.length || !shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
   const settings = getGuildSettings(link.guildId);
@@ -2873,10 +2954,15 @@ async function relayConsoleChats(link, chats) {
   if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id) return;
 
   const chunks = chunkConsoleChats(chats, latest.playerHeads, link.guildId);
+  const sent = [];
   for (const chunk of chunks) {
-    const content = chunk.map((chat) => consoleChatLine(chat, latest.playerHeads, link.guildId)).join('\n').slice(0, 2000);
-    await channel.send({ content, allowedMentions: { parse: [] } });
+    const content = consoleChatContent(chunk, latest.playerHeads, link.guildId);
+    const message = await channel.send({ content, allowedMentions: { parse: [] } });
     rememberSentChats(link, channel.id, chunk);
+    sent.push({ chunk, content, message });
+  }
+  if (latest.playerHeads && sent.length) {
+    void refreshConsoleChatHeads(link, sent).catch((err) => console.warn('[console] could not refresh chat heads: ' + (err?.message || err)));
   }
 }
 

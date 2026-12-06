@@ -58,8 +58,8 @@ Replies are private. Run `/configure` again to switch servers.
 Run `/settings` as someone with **Manage Server**. The panel has three controls:
 
 - **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored.
-- **Player heads** toggles the uploaded skin faces in live chat, `/status`, and `/players`.
-- **Auto status** posts a short starting notice when `/start` is used, then deletes it and mentions the person who started the server when it comes online. The replacement message includes the Aternos offline countdown when Aternos has published it.
+- **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`.
+- **Auto status** posts a short starting notice when `/start` or `/restart` is used. When the server comes online, the starter receives the online message privately and the starting notice is removed. If their DMs are closed, the starting notice is edited in place instead. The online message includes the Aternos offline countdown when available. Stopping a server does not send an auto status notice.
 
 Settings are stored in `atercord-settings.json` and survive normal restarts. Server links and Aternos cookies are still memory-only.
 

@@ -211,7 +211,7 @@ function decodeEntities(value) {
 }
 
 function cleanPlayerName(name) {
-  return formatMotd(name || '').replace(/[^A-Za-z0-9_ ]/g, '').trim().slice(0, 16);
+  return formatMotd(name || '').replace(/[^\p{L}\p{N}_ ]/gu, '').trim().slice(0, 16);
 }
 
 function serverEdition(source = {}) {
@@ -1978,8 +1978,17 @@ function interactionGuildName(guildId) {
   return guild?.name || 'this server';
 }
 
+function guildBotName(guildId) {
+  const guild = activeClient?.guilds?.cache?.get?.(String(guildId));
+  return guild?.members?.me?.displayName
+    || activeClient?.user?.displayName
+    || activeClient?.user?.username
+    || 'Atercord';
+}
+
 function settingsEmbed(guildId) {
   const settings = getGuildSettings(guildId);
+  const botName = guildBotName(guildId);
   const channel = settings.liveChatChannelId ? '<#' + settings.liveChatChannelId + '>' : 'Not set';
   const heads = settings.playerHeads ? 'On' : 'Off';
   const auto = settings.autoStatus ? 'On' : 'Off';
@@ -1988,12 +1997,12 @@ function settingsEmbed(guildId) {
     : '';
   return new EmbedBuilder()
     .setColor(0x6366f1)
-    .setTitle('Atercord Settings')
-    .setDescription('Configure how Atercord posts in **' + interactionGuildName(guildId) + '**.' + warning)
+    .setTitle(botName + ' Settings')
+    .setDescription('Configure how ' + botName + ' posts in **' + interactionGuildName(guildId) + '**.' + warning)
     .addFields(
-      { name: '💬 Live chats', value: channel + '\nOnly player chat lines from the Aternos console are forwarded.', inline: false },
-      { name: '🧑 Player heads', value: heads + '\n' + (settings.playerHeads ? 'Skin faces are uploaded and shown in chat, /status, and /players.' : 'Skin faces are disabled; commands use plain player names.'), inline: false },
-      { name: '🔔 Auto status', value: auto + '\nPosts a starting notice, then replaces it with an online message and the remaining Aternos time.', inline: false },
+      { name: '💬 Live chats', value: channel + '\nFetches player chats from the Aternos server console and sends them to the selected channel.', inline: false },
+      { name: '🧑 Player heads', value: heads + '\nTurns the chat head icon on or off next to player names.', inline: false },
+      { name: '🔔 Auto status', value: auto + '\nNotifies the user who runs `/start` or `/restart` when the server comes online.', inline: false },
     )
     .setFooter({ text: 'Server administrators only · Settings persist across restarts' })
     .setTimestamp();
@@ -2051,7 +2060,7 @@ function settingsChannelPanel(guildId) {
     embeds: [new EmbedBuilder()
       .setColor(0x6366f1)
       .setTitle('💬 Live Chat Channel')
-      .setDescription('Pick a text or announcement channel. Only player chat from the Aternos console is posted there.\n\nAuto status messages also use this channel.')],
+      .setDescription('Pick a text or announcement channel. Player chats from the Aternos server console are sent there.\n\nAuto status starting notices also use this channel.')],
     components: [
       new ActionRowBuilder().addComponents(select),
       actions,
@@ -2073,12 +2082,26 @@ const CONSOLE_URL = 'wss://aternos.org/hermes/';
 const CONSOLE_RETRY_BASE_MS = 5_000;
 const CONSOLE_RETRY_MAX_MS = 60_000;
 const CONSOLE_MAX_RETRIES = 8;
+const CONSOLE_KEEPALIVE_MS = 49_000;
 const consoleStreams = new Map();
 let activeClient = null;
 
 function shouldStreamLiveChat(link) {
   if (!link?.guildId || !link?.id || !activeClient) return false;
   return Boolean(getGuildSettings(link.guildId).liveChatChannelId);
+}
+
+function startConsoleKeepalive(state) {
+  if (!state || state.closed || state.keepaliveTimer) return;
+  state.keepaliveTimer = setInterval(() => {
+    if (state.closed || state.ws?.readyState !== WebSocket.OPEN) return;
+    try {
+      // Aternos uses a text heartbeat, not a WebSocket control ping. Without
+      // it the console socket is closed after roughly a minute of idling.
+      state.ws.send(JSON.stringify({ type: '\u2764' }));
+    } catch {}
+  }, CONSOLE_KEEPALIVE_MS);
+  state.keepaliveTimer.unref?.();
 }
 
 function beginConsoleStream(state, resend = false) {
@@ -2103,7 +2126,7 @@ function parsePlayerChat(line) {
   if (!text) return null;
   // Java names are one word. Bedrock names may contain spaces, so the
   // pattern accepts them too and rejects the console's own pseudo-names.
-  const match = text.match(/<\s*([A-Za-z0-9_ ]{1,32})\s*>\s*([\s\S]*)$/);
+  const match = text.match(/<\s*([^<>]{1,32})\s*>\s*([\s\S]*)$/);
   if (!match) return null;
   const player = cleanPlayerName(match[1]);
   let message = String(match[2] || '').trim();
@@ -2123,7 +2146,9 @@ async function relayConsoleChat(link, chat) {
   let prefix = '';
   if (settings.playerHeads) {
     if (!headEmoji(chat.player, link.guildId)) {
-      await syncHeadEmojis(activeClient, [chat.player], activeClient.token, channel.guild).catch(() => {});
+      // Head uploads can be slow. Do them in the background so a skin request
+      // never blocks the chat line itself.
+      syncHeadEmojis(activeClient, [chat.player], activeClient.token, channel.guild).catch(() => {});
     }
     prefix = (headEmoji(chat.player, link.guildId) || '👤') + ' ';
   }
@@ -2181,6 +2206,7 @@ function syncConsoleForLink(link) {
     closed: false,
     attempt: 0,
     startTimer: null,
+    keepaliveTimer: null,
     reconnectTimer: null,
     queue: Promise.resolve(),
     queued: 0,
@@ -2193,6 +2219,8 @@ function syncConsoleForLink(link) {
       headers: {
         Cookie: cookies.join('; '),
         Origin: 'https://aternos.org',
+        Referer: 'https://aternos.org/',
+        'Accept-Language': 'en-US,en;q=0.9',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
       },
       handshakeTimeout: 15_000,
@@ -2212,6 +2240,7 @@ function syncConsoleForLink(link) {
     }
     state.startTimer = setTimeout(() => beginConsoleStream(state), 2_000);
     state.startTimer.unref?.();
+    startConsoleKeepalive(state);
   });
 
   ws.on('message', (raw) => {
@@ -2227,12 +2256,21 @@ function syncConsoleForLink(link) {
       beginConsoleStream(state, !state.streamReady);
       return;
     }
-    if (packet.stream === 'console' && packet.type === 'started') {
+    if (packet.type === 'connected') {
+      // Some gateway versions omit the console "started" packet, so treat a
+      // connected console as ready as soon as it arrives.
       state.streamReady = true;
       state.attempt = 0;
       return;
     }
-    if (packet.stream !== 'console' || packet.type !== 'line') return;
+    if (packet.type === 'started' && (!packet.stream || packet.stream === 'console')) {
+      state.streamReady = true;
+      state.attempt = 0;
+      return;
+    }
+    // Aternos normally tags console lines with stream: "console", but tolerate
+    // older/newer gateways that only send type: "line".
+    if (packet.type !== 'line' || (packet.stream && packet.stream !== 'console')) return;
     // Ignore replays of earlier console output; only new chat after the
     // stream started belongs in Discord.
     if (!state.streamReady) return;
@@ -2272,6 +2310,8 @@ function syncConsoleForLink(link) {
   ws.on('close', (code) => {
     if (state.startTimer) clearTimeout(state.startTimer);
     state.startTimer = null;
+    if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
+    state.keepaliveTimer = null;
     if (state.closed) return;
     if (state.fatal || [1008, 4001, 4003, 4401, 4403].includes(Number(code))) {
       stopConsoleForLink(state.link.id);
@@ -2286,7 +2326,9 @@ function stopConsoleForLink(linkId) {
   if (!state) return;
   state.closed = true;
   if (state.startTimer) clearTimeout(state.startTimer);
+  if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
   if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  state.keepaliveTimer = null;
   state.reconnectTimer = null;
   consoleStreams.delete(String(linkId));
   try { state.ws?.close(1000, 'live chat stopped'); } catch {}
@@ -2347,7 +2389,12 @@ function cancelStartNotificationsForGuild(guildId) {
   }
 }
 
-async function startStatusNotification(link, userId) {
+function onlineNoticeContent(userId, edition, address, left) {
+  return '<@' + userId + '> server ' + edition + ' ' + address + ' is online — Join now!'
+    + (left ? ' Only ⏳ ' + left + ' left.' : '');
+}
+
+async function startStatusNotification(link, userId, action = 'start') {
   if (!link?.guildId || !userId) return;
   const settings = getGuildSettings(link.guildId);
   if (!settings.autoStatus || !settings.liveChatChannelId || !activeClient) return;
@@ -2359,6 +2406,8 @@ async function startStatusNotification(link, userId) {
     linkId: link.id,
     channelId: settings.liveChatChannelId,
     userId,
+    action: action === 'restart' ? 'restart' : 'start',
+    sawOffline: false,
     startingMessage: null,
     startedAt: Date.now(),
     timeout: null,
@@ -2380,10 +2429,11 @@ async function startStatusNotification(link, userId) {
   }
 
   const address = displayAddress(link);
+  const verb = job.action === 'restart' ? 'restarting' : 'starting';
   let startingMessage;
   try {
     startingMessage = await channel.send({
-      content: '⏳ <@' + userId + '> is starting **' + address + '**. I will replace this with the join address once it is online.',
+      content: '⏳ <@' + userId + '> is ' + verb + ' **' + address + '**.',
       allowedMentions: { users: [userId] },
     });
   } catch (err) {
@@ -2428,17 +2478,41 @@ async function startStatusNotification(link, userId) {
         await finish({ deleteStarting: true });
         return;
       }
-      if (status.online) {
-        const stillCurrent = await finish({ deleteStarting: true });
-        if (!stillCurrent) return;
-        const left = formatCountdown(status.countdown);
-        const edition = editionEmojiMarkup(serverEdition({ ...link, ...status }));
-        await channel.send({
-          content: '<@' + job.userId + '> server ' + edition + ' **' + address + '** is online — join now!' + (left ? ' ⏳ ' + left + ' left' : ''),
-          allowedMentions: { users: [job.userId] },
-        }).catch((err) => console.warn('[console] could not post online notice: ' + err.message));
-      } else if (status.errorCode === 'INVALID_SESSION') {
+      if (status.errorCode === 'INVALID_SESSION') {
         await finish({ deleteStarting: true });
+        return;
+      }
+      if (!status.online) {
+        job.sawOffline = true;
+        return;
+      }
+      // /restart can report the old online state before Aternos actually begins
+      // restarting. Wait for the server to leave online, with a short grace
+      // period so an unusually fast restart still gets its notice.
+      if (job.action === 'restart' && !job.sawOffline && Date.now() - job.startedAt < 30_000) return;
+      const stillCurrent = await finish();
+      if (!stillCurrent) return;
+      const left = formatCountdown(status.countdown);
+      const edition = editionEmojiMarkup(serverEdition({ ...link, ...status }));
+      const content = onlineNoticeContent(job.userId, edition, address, left);
+      const payload = { content, allowedMentions: { users: [job.userId] } };
+      // Keep the final notice private to the person who started the server.
+      // If their DMs are closed, fall back to editing the public starting notice
+      // so the update is not lost.
+      const user = activeClient?.users?.cache?.get(job.userId)
+        || await activeClient?.users?.fetch(job.userId).catch(() => null);
+      const sent = user
+        ? await user.send(payload).then(() => true).catch(() => false)
+        : false;
+      if (sent) {
+        await job.startingMessage?.delete().catch(() => {});
+        return;
+      }
+      const edited = job.startingMessage
+        ? await job.startingMessage.edit(payload).then(() => true).catch(() => false)
+        : false;
+      if (!edited) {
+        await channel.send(payload).catch((err) => console.warn('[console] could not post online notice: ' + err.message));
       }
     } finally {
       job.busy = false;
@@ -2938,7 +3012,7 @@ class BotManager {
   async settingsError(interaction, message) {
     const embeds = [new EmbedBuilder()
       .setColor(0xf59e0b)
-      .setTitle('Atercord Settings')
+      .setTitle(guildBotName(interaction.guildId) + ' Settings')
       .setDescription(String(message).slice(0, 1800))];
     try {
       if (interaction.deferred || interaction.replied) return await interaction.followUp({ embeds, flags: EPHEMERAL });
@@ -2948,7 +3022,7 @@ class BotManager {
 
   async cmdSettings(interaction) {
     if (!interaction.guildId) return this.reply(interaction, { embeds: [errorEmbed('Settings only work inside a Discord server.')] });
-    if (!canManageGuild(interaction)) return this.reply(interaction, { embeds: [errorEmbed('You need the **Manage Server** permission to change Atercord settings.')] });
+    if (!canManageGuild(interaction)) return this.reply(interaction, { embeds: [errorEmbed('You need the **Manage Server** permission to change ' + guildBotName(interaction.guildId) + ' settings.')] });
     return this.reply(interaction, {
       embeds: [settingsEmbed(interaction.guildId)],
       components: settingsComponents(interaction.guildId),
@@ -2957,7 +3031,7 @@ class BotManager {
 
   async handleSettingsButton(interaction) {
     if (!interaction.guildId) return this.settingsError(interaction, 'Settings only work inside a Discord server.');
-    if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change Atercord settings.');
+    if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change ' + guildBotName(interaction.guildId) + ' settings.');
     const id = interaction.customId;
 
     if (id === 'settings:live') {
@@ -3003,7 +3077,7 @@ class BotManager {
 
   async handleSettingsChannel(interaction) {
     if (!interaction.guildId) return this.settingsError(interaction, 'Settings only work inside a Discord server.');
-    if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change Atercord settings.');
+    if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change ' + guildBotName(interaction.guildId) + ' settings.');
     const channelId = interaction.values?.[0];
     const channel = channelId
       ? interaction.guild.channels.cache.get(channelId) || await interaction.guild.channels.fetch(channelId).catch(() => null)
@@ -3128,16 +3202,21 @@ class BotManager {
     const result = action === 'start' ? await aternos.start(creds) : action === 'stop' ? await aternos.stop(creds) : await aternos.restart(creds);
     invalidateStatus(link.id);
     if (!result.success) return this.reply(interaction, { embeds: [errorEmbed(result.message)] });
-    if (action === 'start' || action === 'restart') syncConsoleForLink(link);
-    if (action === 'stop') stopConsoleForLink(link.id);
-    if (action === 'start') {
-      if (result.message !== 'already-online') {
-        startStatusNotification(link, interaction.user.id)
-          .catch((err) => console.warn('[console] start notification failed: ' + err.message));
-      }
-    } else {
-      // A pending start notice must not outlive a stop or restart.
+    if (action === 'stop') {
+      stopConsoleForLink(link.id);
+      // Stopping is never announced; drop any pending notice for this link.
       cancelStartNotification(link.id);
+    } else {
+      // A socket opened while the server was offline can be stale. Force a
+      // fresh console connection whenever a server is started or restarted.
+      stopConsoleForLink(link.id);
+      syncConsoleForLink(link);
+      if (action === 'restart' || result.message !== 'already-online') {
+        startStatusNotification(link, interaction.user.id, action)
+          .catch((err) => console.warn('[console] start notification failed: ' + err.message));
+      } else {
+        cancelStartNotification(link.id);
+      }
     }
     const message = actionMessage(link, action, { ok: true, note: result.message });
     const colors = { start: 0x10b981, stop: 0xf97316, restart: 0xf59e0b };
@@ -3264,7 +3343,7 @@ class BotManager {
         { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/settings` `/unlink` `/help`' },
         { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
         { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. The chosen server replaces the previous link.' },
-        { name: '3. Server settings', value: 'Administrators can run `/settings` to choose a live chat channel, toggle player heads, and enable automatic start/online notices.' },
+        { name: '3. Server settings', value: 'Administrators can run `/settings` to choose a live chat channel, toggle player heads, and enable automatic start/restart notices.' },
       )
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });
@@ -3350,7 +3429,7 @@ export {
   AternosError, aternos, canonicalAddress, cleanMotd, cleanPlayerName, cleanVersion,
   copyAddress, displayAddress, editionAddress, extractLastStatus, formatAddress,
   formatCountdown, formatMotd, getGuildSettings, getLinkStatus, main, mapStatus,
-  normalizeServerCookie, normalizeSession, parsePlayerChat, parseServerCards,
+  normalizeServerCookie, normalizeSession, onlineNoticeContent, parsePlayerChat, parseServerCards,
   pingMinecraftServer, serverEdition, statusEmbed, stripMinecraftFormatting,
   updateGuildSettings,
 };

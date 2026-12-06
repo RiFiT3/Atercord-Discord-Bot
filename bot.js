@@ -2397,7 +2397,8 @@ function settingsEmbed(guildId) {
     .addFields(
       { name: '💬 Live chats', value: channel + '\nFetches player chats from the Aternos server console and sends them to the selected channel.', inline: false },
       { name: '🧑 Player heads', value: heads + '\nTurns the chat head icon on or off next to player names.', inline: false },
-      { name: '🔔 Auto status', value: auto + '\nNotifies the user who runs `/start` or `/restart` when the server comes online.\n**Auto confirm:** ' + confirm + ' · accepts the Aternos queue confirmation automatically.', inline: false },
+      { name: '🔔 Auto status', value: auto + '\nNotifies the user who runs `/start` or `/restart` when the server comes online.', inline: false },
+      { name: '✅ Queue confirm', value: confirm + '\nAccepts the Aternos **Confirm Now** prompt automatically so the queue reservation does not expire.', inline: false },
     )
     .setFooter({ text: 'Server administrators only · Settings persist across restarts' })
     .setTimestamp();
@@ -2421,53 +2422,12 @@ function settingsComponents(guildId) {
       .setLabel('Auto status')
       .setEmoji('🔔')
       .setStyle(settings.autoStatus ? ButtonStyle.Success : ButtonStyle.Secondary),
-  )];
-}
-
-function settingsAutoPanel(guildId) {
-  const settings = getGuildSettings(guildId);
-  const auto = settings.autoStatus ? 'On' : 'Off';
-  const confirm = settings.autoConfirm ? 'On' : 'Off';
-  const embed = new EmbedBuilder()
-    .setColor(0x6366f1)
-    .setTitle('🔔 Auto Status')
-    .setDescription('Choose what ' + guildBotName(guildId) + ' does while `/start` or `/restart` is waiting for Aternos.')
-    .addFields(
-      {
-        name: 'Online status notice',
-        value: auto === 'On'
-          ? '**On** · Sends the person who ran the command a private message when the server is online, then removes the command reply.'
-          : '**Off** · The command reply is left as the only progress message.',
-        inline: false,
-      },
-      {
-        name: 'Queue auto confirm',
-        value: confirm === 'On'
-          ? '**On** · When Aternos shows **Confirm Now**, the bot accepts it automatically so the queue reservation does not expire.'
-          : '**Off** · The bot reports your queue position and asks you to click **Confirm Now** on Aternos yourself.',
-        inline: false,
-      },
-    )
-    .setFooter({ text: 'Queue progress is always reported, even when both toggles are off.' });
-  const row = new ActionRowBuilder();
-  row.addComponents(
-    new ButtonBuilder()
-      .setCustomId('settings:autostatus')
-      .setLabel('Auto status')
-      .setEmoji('🔔')
-      .setStyle(settings.autoStatus ? ButtonStyle.Success : ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId('settings:autoconfirm')
-      .setLabel('Auto confirm')
+      .setLabel('Queue confirm')
       .setEmoji('✅')
       .setStyle(settings.autoConfirm ? ButtonStyle.Success : ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId('settings:back')
-      .setLabel('Back')
-      .setEmoji('↩️')
-      .setStyle(ButtonStyle.Secondary),
-  );
-  return { embeds: [embed], components: [row] };
+  )];
 }
 
 function settingsChannelPanel(guildId) {
@@ -3978,17 +3938,20 @@ class BotManager {
       });
     }
     if (id === 'settings:auto') {
-      return this.componentUpdate(interaction, settingsAutoPanel(interaction.guildId));
-    }
-    if (id === 'settings:autostatus') {
       const current = getGuildSettings(interaction.guildId);
       updateGuildSettings(interaction.guildId, { autoStatus: !current.autoStatus });
-      return this.componentUpdate(interaction, settingsAutoPanel(interaction.guildId));
+      return this.componentUpdate(interaction, {
+        embeds: [settingsEmbed(interaction.guildId)],
+        components: settingsComponents(interaction.guildId),
+      });
     }
     if (id === 'settings:autoconfirm') {
       const current = getGuildSettings(interaction.guildId);
       updateGuildSettings(interaction.guildId, { autoConfirm: !current.autoConfirm });
-      return this.componentUpdate(interaction, settingsAutoPanel(interaction.guildId));
+      return this.componentUpdate(interaction, {
+        embeds: [settingsEmbed(interaction.guildId)],
+        components: settingsComponents(interaction.guildId),
+      });
     }
     return this.settingsError(interaction, 'That settings control is not recognized. Run /settings again.');
   }

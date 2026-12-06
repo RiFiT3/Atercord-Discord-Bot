@@ -55,13 +55,12 @@ Replies are private. Run `/configure` again to switch servers.
 
 ### Live chat and alerts
 
-Run `/settings` as someone with **Manage Server**. The main panel has exactly three buttons:
+Run `/settings` as someone with **Manage Server**. The panel has four toggles:
 
 - **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored. The console reconnects automatically after the bot or server restarts and while the Aternos server is offline, so reselecting the channel is not needed.
 - **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`.
-- **Auto status** opens a second panel with two toggles:
-  - **Auto status** notifies the person who used `/start` or `/restart` when the server comes online. It removes that command's reply and sends the online update as an ephemeral message only they can see, including the Aternos offline countdown when available. If the interaction has expired, it falls back to a DM. Stopping a server does not send an auto status notice.
-  - **Auto confirm** accepts Aternos's **Confirm Now** queue prompt automatically. It is on by default and retries for a short time if Aternos rejects the first click. Turn it off to confirm manually.
+- **Auto status** notifies the person who used `/start` or `/restart` when the server comes online. It removes that command's reply and sends the online update as an ephemeral message only they can see, including the Aternos offline countdown when available. If the interaction has expired, it falls back to a DM. Stopping a server does not send an auto status notice.
+- **Queue confirm** accepts Aternos's **Confirm Now** queue prompt automatically. It is on by default and retries for a short time if Aternos rejects the first click. Turn it off to confirm manually.
 
 Queue progress is always posted back to the `/start` or `/restart` reply as **🕓 Waiting in queue**, with the queue position and estimated wait. When the server reaches the front, the reply changes to the confirmation state. Queue watching does not require Auto status to be on.
 

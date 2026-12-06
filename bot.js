@@ -3860,6 +3860,10 @@ async function startStatusNotification(link, userId, action = 'start', interacti
           if (job.action === 'restart' && !job.sawOffline && Date.now() - job.startedAt < 30_000) return;
           const stillCurrent = await finish();
           if (!stillCurrent) return;
+          // A newer command may have installed its own watcher (for example a
+          // second /restart while this job was already finishing). Do not let
+          // this older job post a late notice after the newer reply.
+          if (startNotifications.get(String(link.id))) return;
           const left = formatCountdown(status.countdown);
           const edition = editionEmojiMarkup(serverEdition({ ...link, ...status }));
           const content = onlineNoticeContent(job.userId, edition, address, left);
@@ -4683,8 +4687,11 @@ class BotManager {
       cancelStartNotification(link.id);
       void deleteOnlineNoticesForLink(link.id).catch(() => {});
     } else if (result.message === 'already-restarting') {
-      // Leave the existing console stream and watcher alone. This /restart did
-      // not send a new action.
+      // No new Aternos action, but move the auto-status watcher onto this
+      // latest reply. Otherwise the old watcher sends "Join now!" after this
+      // reply and cannot delete it, leaving two messages behind.
+      startStatusNotification(link, interaction.user.id, 'start', interaction, queueHint)
+        .catch((err) => console.warn('[console] start notification failed: ' + err.message));
     } else {
       // A socket opened while the server was offline can be stale. Force a
       // fresh console connection whenever a server is started or restarted.

@@ -2891,6 +2891,9 @@ function markConsoleReady(state, { gate = false } = {}) {
   clearConsoleStreamRetry(state);
   if (gate) beginConsoleReplayGate(state);
   console.log('[console] live chat connected for ' + displayAddress(state.link) + '.');
+  // The console becoming ready is an early signal that the server may be
+  // online. Check the auto-status job now instead of waiting for its next poll.
+  nudgeStartNotification(state.link?.id);
 }
 
 function clearConsoleStreamRetry(state) {
@@ -3219,6 +3222,7 @@ function handleConsoleMessage(state, raw) {
     if (state.startTimer) clearTimeout(state.startTimer);
     state.startTimer = null;
     clearConsoleStreamRetry(state);
+    if (mapped.status === 'online') nudgeStartNotification(state.link?.id);
     if (isConsoleStatusActive(mapped.status)) {
       // Do not reset the reconnect backoff here. An online status does not
       // prove the console stream started; only markConsoleReady does that.
@@ -3311,6 +3315,12 @@ function handleConsoleMessage(state, raw) {
   // A line proves the stream is live even when Aternos skipped its
   // confirmation packets.
   markConsoleReady(state);
+  // The vanilla "Done (…s)!" line is the exact moment the server finishes
+  // starting. Check the auto-status job right away if the status packet has
+  // not arrived yet.
+  if (/\bDone \([\d.]+s\)!/.test(String(packet.data || ''))) {
+    nudgeStartNotification(state.link?.id);
+  }
   // Ignore replays of earlier console output; only new chat after the
   // stream started belongs in Discord.
   if (!state.streamReady) return;
@@ -3687,6 +3697,21 @@ function cancelStartNotification(linkId) {
   startNotifications.delete(String(linkId));
 }
 
+// Wake the active auto-status job immediately instead of waiting for the
+// normal poll interval. Console status/ready events are the server's own
+// "now online" signal, so the final notice should follow within one request.
+function nudgeStartNotification(linkId) {
+  const job = startNotifications.get(String(linkId));
+  if (!job || typeof job.tick !== 'function') return;
+  if (job.busy) {
+    // Do not drop a console event that arrived while a status request was in
+    // flight; run once more as soon as that request finishes.
+    job.nudged = true;
+    return;
+  }
+  job.tick().catch(() => {});
+}
+
 
 function queueSettledEmbed(link, status = {}, { online = false, confirmed = false, timedOut = false } = {}) {
   const address = editionAddress(displayAddress(link), { ...link, ...status });
@@ -3750,6 +3775,7 @@ async function startStatusNotification(link, userId, action = 'start', interacti
     confirmPreparingReset: false,
     confirmError: '',
     lastMessageKey: '',
+    nudged: false,
     startedAt: Date.now(),
     timeout: null,
     interval: null,
@@ -3979,9 +4005,16 @@ async function startStatusNotification(link, userId, action = 'start', interacti
       console.warn('[queue] notification check failed: ' + (err?.code || err?.message));
     } finally {
       job.busy = false;
+      if (job.nudged) {
+        job.nudged = false;
+        if (startNotifications.get(String(link.id)) === job) {
+          setTimeout(() => nudgeStartNotification(link.id), 100).unref?.();
+        }
+      }
     }
   };
 
+  job.tick = tick;
   job.timeout = setTimeout(() => {
     finish().catch(() => {});
   }, WATCH_MAX_TIMEOUT_MS);

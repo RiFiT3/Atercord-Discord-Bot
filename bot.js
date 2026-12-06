@@ -107,6 +107,10 @@ const BOT_TOKEN = tokenFromEnv()
   || tokenFromSource();
 
 const PRESENCE = process.env.BOT_PRESENCE || 'Aternos servers • /configure';
+// View Channel, Send Messages, Embed Links, Read Message History, and Manage
+// Expressions (the last one lets the bot add a guild skin emoji if application
+// emojis are unavailable). Keep this in sync with the README invite link.
+const BOT_INVITE_PERMISSIONS = '3221310464';
 // Some panels expose the public route as SERVER_PORT while PORT stays at 3000.
 const PORT = Number(process.env.SERVER_PORT) || Number(process.env.PORT) || 3000;
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -560,6 +564,33 @@ function decodeLabel(label) {
     .replace(/\s+/g, ' ').trim();
 }
 
+function statusFromVisibleLabel(label) {
+  const lower = String(label || '').toLowerCase();
+  if (lower.includes('crash') || lower.includes('error')) return 'crashed';
+  if (lower.includes('saving') || lower.includes('save world')) return 'saving';
+  if (lower.includes('stopp')) return 'stopping';
+  if (lower.includes('restart')) return 'restarting';
+  if (lower.includes('queue') || lower.includes('waiting') || lower.includes('confirm')) return 'queue';
+  if (lower.includes('preparing') || lower.includes('prepare')) return 'preparing';
+  if (lower.includes('starting') || lower.includes('booting')) return 'starting';
+  if (lower.includes('loading') || lower.includes('load world')) return 'loading';
+  if (lower.includes('offline')) return 'offline';
+  if (lower.includes('online')) return 'online';
+  return '';
+}
+
+function extractVisibleStatus(html) {
+  if (!html) return null;
+  // Aternos renders the live status in span.statuslabel-label. The lastStatus
+  // object on the page can lag behind the visible label during transitions,
+  // so read the rendered label first.
+  const match = String(html).match(/<([a-z0-9]+)\b[^>]*class=["'][^"']*\bstatuslabel-label\b[^"']*["'][^>]*>([\s\S]*?)<\/\1>/i);
+  if (!match) return null;
+  const label = decodeLabel(match[2]);
+  if (!label) return null;
+  return { label };
+}
+
 function mapStatus(lastStatus, html = '') {
   const raw = lastStatus && typeof lastStatus === 'object' ? lastStatus : null;
   const statusValue = raw?.status;
@@ -574,16 +605,26 @@ function mapStatus(lastStatus, html = '') {
     (raw.queue && typeof raw.queue === 'object' && Object.keys(raw.queue).length > 0)
   );
 
+  // The rendered label is the most current view of the server state.
+  const visible = extractVisibleStatus(html);
+  if (visible) {
+    // Use the rendered label only. Aternos uses the generic CSS class
+    // "loading" for stopping, saving, preparing, and loading alike, so feeding
+    // that class back in would make a localized label say "Loading ..." for
+    // every transition. The localized raw status code/label below is better.
+    const mappedVisible = statusFromVisibleLabel(visible.label);
+    if (mappedVisible) return withLabel(mappedVisible, visible.label);
+  }
+
   // Aternos sometimes keeps a stale numeric code while the visible label/class
   // already says what is happening (for example code 3 while "Saving ...").
-  // The visible label wins first, then the status class. Stable "online" and
-  // "offline" labels do not override the numeric code, so a stale label cannot
-  // hide a real state change.
+  // Transition words win over the numeric code for that reason; plain
+  // online/offline still falls through to the code below.
   if (lower.includes('crash') || classText.includes('crash')) return withLabel('crashed', 'Crashed');
   if (lower.includes('saving') || lower.includes('save world') || classText.includes('saving')) return withLabel('saving', 'Saving ...');
   if (lower.includes('stopp') || classText.includes('stopp')) return withLabel('stopping', 'Stopping ...');
   if (lower.includes('restart') || classText.includes('restart')) return withLabel('restarting', 'Restarting ...');
-  if (queueData || lower.includes('queue') || lower.includes('waiting') || classText.includes('queue')) return withLabel('queue', 'In Queue');
+  if (queueData || lower.includes('queue') || lower.includes('waiting') || lower.includes('confirm') || classText.includes('queue') || classText.includes('confirm')) return withLabel('queue', 'In Queue');
   if (lower.includes('preparing') || lower.includes('prepare') || classText.includes('preparing')) return withLabel('preparing', 'Preparing ...');
   if (lower.includes('starting') || lower.includes('booting') || classText.includes('starting')) return withLabel('starting', 'Starting ...');
   if (lower.includes('loading') || lower.includes('load world') || classText.includes('loading')) return withLabel('loading', 'Loading ...');
@@ -592,12 +633,12 @@ function mapStatus(lastStatus, html = '') {
   if (code === 1) return withLabel('online', 'Online');
   if (code === 2) return withLabel('starting', 'Starting ...');
   if (code === 3) return withLabel('stopping', 'Stopping ...');
-  if (code === 4) return withLabel('restarting', 'Restarting ...');
+  // 5 is Aternos' genuine saving code (confirmed in the console sample:
+  // status:5, lang:"saving"). Removing it made a saving server look unknown.
   if (code === 5) return withLabel('saving', 'Saving ...');
   if (code === 6) return withLabel('loading', 'Loading ...');
   if (code === 7) return withLabel('crashed', 'Crashed');
-  if (code === 8) return withLabel('queue', 'In Queue');
-  if (code === 9 || code === 10) return withLabel('preparing', 'Preparing ...');
+  if (code === 10) return withLabel('preparing', 'Preparing ...');
 
   if (!Number.isNaN(code)) return withLabel('unknown', `Unknown status (${code})`);
   if (raw && lower) {
@@ -1768,10 +1809,14 @@ const guildHeadEmojis = new Map();
 let appHeadEmojiCatalog = null;
 
 function cacheAppHeadEmojiCatalog(existing) {
+  // A failed listing must not look like a confirmed empty catalog; otherwise
+  // the bot would stop retrying and every existing face would become a
+  // rejected duplicate upload.
+  if (!existing?.values) return appHeadEmojiCatalog;
   appHeadEmojiCatalog = new Map();
-  for (const emoji of existing?.values?.() || []) {
+  for (const emoji of existing.values()) {
     if (/^hd5_/.test(emoji.name)) {
-      appHeadEmojiCatalog.set(emoji.name, '<:' + emoji.name + ':' + emoji.id + '>');
+      appHeadEmojiCatalog.set(String(emoji.name).toLowerCase(), '<:' + emoji.name + ':' + emoji.id + '>');
     } else if (/^(head_|hd2_|hd3_|hd4_)/.test(emoji.name)) {
       // Remove faces from old naming schemes. This is best-effort; a failed
       // delete never blocks chat.
@@ -1799,9 +1844,34 @@ function emojiTokenName(name) {
 
 function headEmoji(name, guildId = null) {
   const key = String(name || '').toLowerCase();
-  return headEmojis.get(key)
-    || (guildId ? guildHeadEmojis.get(guildHeadKey(guildId, key)) : '')
-    || '';
+  const cached = headEmojis.get(key);
+  if (cached) return cached;
+
+  // Application emoji names are deterministic. On a fresh process the face
+  // already exists on Discord even though the in-memory map is empty, so look
+  // it up in the startup catalog instead of downloading and trying to create a
+  // duplicate emoji (which Discord rejects, leaving the chat on 👤).
+  const tokenName = emojiTokenName(key);
+  const appToken = appHeadEmojiCatalog?.get(tokenName);
+  if (appToken) {
+    rememberHeadEmoji(headEmojis, key, appToken);
+    return appToken;
+  }
+
+  if (!guildId) return '';
+  const guildToken = guildHeadEmojis.get(guildHeadKey(guildId, key));
+  if (guildToken) return guildToken;
+
+  // The same applies to the guild fallback after a restart: the emoji is still
+  // in the guild cache, but the process-local key map was lost.
+  const guild = activeClient?.guilds?.cache?.get(String(guildId));
+  const emoji = guild?.emojis?.cache?.find((candidate) => candidate.name === tokenName);
+  if (emoji) {
+    const token = '<:' + emoji.name + ':' + emoji.id + '>';
+    rememberHeadEmoji(guildHeadEmojis, guildHeadKey(guildId, key), token);
+    return token;
+  }
+  return '';
 }
 
 // Uploads (or reuses) one application emoji per skin and returns their ids.
@@ -1812,6 +1882,7 @@ function headEmoji(name, guildId = null) {
 const HEAD_QUEUE_LIMIT = Math.max(1, Math.min(128, Number(process.env.HEAD_QUEUE_LIMIT) || 24));
 let headEmojiQueue = Promise.resolve();
 let headEmojiQueueDepth = 0;
+let guildHeadPermissionWarned = false;
 
 async function syncHeadEmojis(client, names, token = '', guild = null) {
   if (headEmojiQueueDepth >= HEAD_QUEUE_LIMIT) return { created: 0, skipped: true };
@@ -1875,24 +1946,39 @@ async function syncHeadEmojisInner(client, names, guild = null) {
     console.warn(`[bot] could not download ${missing.length} player skin face(s)`);
     return { created: 0 };
   }
-  const toDataUri = (buf) => `data:image/png;base64,${buf.toString('base64')}`;
   let created = 0;
   // discord.js creates one application emoji per call, so upload sequentially
-  // and let its REST handler deal with rate limits.
+  // and let its REST handler deal with rate limits. Pass the PNG buffer
+  // directly, matching the edition emoji upload path.
   for (const name of usable) {
     if (!app?.emojis?.create) break;
     try {
       const emoji = await app.emojis.create({
-        attachment: toDataUri(images[missing.indexOf(name)]),
+        attachment: images[missing.indexOf(name)],
         name: emojiTokenName(name),
       });
       if (!emoji) continue;
       const token = `<:${emoji.name}:${emoji.id}>`;
       rememberHeadEmoji(headEmojis, name.toLowerCase(), token);
-      appHeadEmojiCatalog?.set(emoji.name, token);
+      appHeadEmojiCatalog?.set(String(emoji.name).toLowerCase(), token);
       created += 1;
     } catch (err) {
-      console.warn(`[bot] could not upload ${name} face:`, err?.message || err);
+      // The face may already exist from an earlier run even though the startup
+      // catalog was unavailable. Refresh once before falling back to a guild
+      // emoji so a transient listing failure cannot cause duplicate uploads.
+      let recovered = false;
+      if (app?.emojis?.fetch) {
+        const existing = await app.emojis.fetch().catch(() => null);
+        if (existing) {
+          cacheAppHeadEmojiCatalog(existing);
+          const token = appHeadEmojiCatalog?.get(emojiTokenName(name));
+          if (token) {
+            rememberHeadEmoji(headEmojis, name.toLowerCase(), token);
+            recovered = true;
+          }
+        }
+      }
+      if (!recovered) console.warn(`[bot] could not upload ${name} face:`, err?.message || err);
     }
   }
   // Some applications cannot create application emojis (the endpoint is
@@ -1906,12 +1992,17 @@ async function syncHeadEmojisInner(client, names, guild = null) {
       if (!emoji) {
         try {
           emoji = await guild.emojis.create({
-            attachment: toDataUri(images[missing.indexOf(name)]),
+            attachment: images[missing.indexOf(name)],
             name: tokenName,
             reason: 'Player skin head for /players',
           });
         } catch (err) {
-          if (![30008, 50013].includes(err?.code)) {
+          if (err?.code === 50013) {
+            if (!guildHeadPermissionWarned) {
+              guildHeadPermissionWarned = true;
+              console.warn('[bot] player heads need the Manage Expressions permission in this server. Re-invite the bot with the new invite link, or let application emojis handle the faces.');
+            }
+          } else if (err?.code !== 30008) {
             console.warn(`[bot] could not upload guild head for ${name}:`, err?.message || err);
           }
         }
@@ -2052,21 +2143,25 @@ function paeth(a, b, c) {
 async function downloadHead(name) {
   const encoded = encodeURIComponent(name);
   const sources = [
-    `https://mc-heads.net/avatar/${encoded}/32`,
-    `https://minotar.net/helm/${encoded}/32.png`,
-    `https://mc-heads.net/head/${encoded}/32`,
+    `https://mc-heads.net/avatar/${encoded}/64`,
+    `https://minotar.net/helm/${encoded}/64.png`,
+    `https://visage.surgeplay.com/head/64/${encoded}`,
   ];
   // Ask the skin hosts in parallel and use the first good image. Sequential
   // fallbacks could make a new player's first chat wait several seconds.
   const attempts = sources.map(async (url) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 3_500);
     try {
       const res = await fetch(url, { signal: controller.signal });
       if (!res.ok) throw new Error('head HTTP ' + res.status);
       const buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.length <= 200) throw new Error('empty head');
-      return roundPng(buffer) || buffer;
+      if (buffer.length <= 100) throw new Error('empty head');
+      // Discord needs a square PNG for an emoji. The old /head source returned
+      // a 38x41 render, so only accept sources that decode to a square image.
+      const rounded = roundPng(buffer);
+      if (!rounded) throw new Error('head is not a square PNG');
+      return rounded;
     } finally {
       clearTimeout(timer);
     }
@@ -2193,7 +2288,10 @@ function settingsChannelPanel(guildId) {
 const CONSOLE_URL = 'wss://aternos.org/hermes/';
 const CONSOLE_RETRY_BASE_MS = 5_000;
 const CONSOLE_RETRY_MAX_MS = 60_000;
-const CONSOLE_MAX_RETRIES = 8;
+// Live chat must survive a bot restart while the Aternos server is offline.
+// The old eight-retry cap gave up after roughly five minutes and stayed dead
+// until someone toggled Live chats off and on again.
+const CONSOLE_MAX_RETRIES = Infinity;
 const CONSOLE_KEEPALIVE_MS = 49_000;
 const consoleStreams = new Map();
 let activeClient = null;
@@ -2266,14 +2364,34 @@ function prewarmConsoleHead(link, player) {
   ensureHeadEmoji(player, link.guildId, guild).catch(() => {});
 }
 
-const CONSOLE_CHAT_BATCH_MS = 120;
-const CONSOLE_CHAT_BATCH_MAX_MS = 500;
+// Players who were already online before the bot restarted never send a join
+// line. Fetch the current player list once when live chat starts so their
+// faces are ready before the first message instead of falling back to 👤.
+const liveHeadPrewarmAt = new Map();
+function prewarmLiveChatHeads(link) {
+  if (!link?.guildId || !shouldStreamLiveChat(link) || !activeClient) return;
+  if (!getGuildSettings(link.guildId).playerHeads) return;
+  const now = Date.now();
+  if (now - (liveHeadPrewarmAt.get(link.id) || 0) < 5 * 60_000) return;
+  liveHeadPrewarmAt.set(link.id, now);
+  const guild = activeClient.guilds.cache.get(link.guildId) || null;
+  getLinkStatus(link, { force: true })
+    .then((status) => {
+      const names = status?.players?.list || [];
+      if (!names.length || !activeClient) return null;
+      if (!getGuildSettings(link.guildId).playerHeads) return null;
+      return syncHeadEmojis(activeClient, names, activeClient.token, guild);
+    })
+    .catch(() => {});
+}
+
+const CONSOLE_CHAT_BATCH_MS = 45;
+const CONSOLE_CHAT_BATCH_MAX_MS = 220;
 const CONSOLE_CHAT_BATCH_SIZE = 20;
 const CONSOLE_CHAT_BACKLOG = 200;
-const CONSOLE_DUPLICATE_WINDOW_MS = 120;
-// A first-time skin upload is usually under a second. Wait for it rather than
-// showing the generic face, but never let a dead skin host stall chat forever.
-const CONSOLE_HEADS_WAIT_MS = 4_000;
+// Wait just long enough for a warm upload. If the skin host is slow, send the
+// chat immediately and edit the head in as soon as it is ready.
+const CONSOLE_HEADS_WAIT_MS = 250;
 
 function consoleChatLine(chat, showHeads, guildId) {
   const prefix = showHeads ? ((headEmoji(chat.player, guildId) || '👤') + ' ') : '';
@@ -2285,7 +2403,11 @@ function chunkConsoleChats(chats, showHeads, guildId) {
   let chunk = [];
   let length = 0;
   for (const chat of chats) {
-    const lineLength = consoleChatLine(chat, showHeads, guildId).length;
+    // Reserve room for a real custom-emoji token. The first send may use the
+    // 2-character 👤 fallback, but the edit after a skin upload grows every
+    // prefix by roughly 50 characters. Without this reserve a full batch could
+    // be sliced at 2000 characters on edit and silently lose the last line.
+    const lineLength = consoleChatLine(chat, showHeads, guildId).length + (showHeads ? 60 : 0);
     const nextLength = length + (chunk.length ? 1 : 0) + lineLength;
     if (chunk.length && nextLength > 1900) {
       chunks.push(chunk);
@@ -2396,7 +2518,6 @@ function scheduleConsoleReconnect(state) {
     return;
   }
   if (state.attempt >= CONSOLE_MAX_RETRIES) {
-    console.warn('[console] giving up on ' + displayAddress(state.link) + ' after ' + state.attempt + ' retries. Re-select the live chat channel or run /start to retry.');
     stopConsoleForLink(state.link.id);
     return;
   }
@@ -2435,6 +2556,7 @@ function handleConsoleOpen(state) {
     return;
   }
   state.opened = true;
+  state.openedAt = Date.now();
   if (state.connectTimer) clearTimeout(state.connectTimer);
   state.connectTimer = null;
   // Aternos expects the console "start" request after its "ready" packet.
@@ -2454,10 +2576,37 @@ function handleConsoleMessage(state, raw) {
   try { packet = JSON.parse(String(raw)); } catch { return; }
   if (!packet || typeof packet !== 'object') return;
   if (packet.type === 'reload') {
-    // Aternos sends this when the session is no longer valid for the console.
-    state.fatal = true;
-    console.warn('[console] Aternos asked for a reload for ' + displayAddress(state.link) + '; the saved session is invalid. Run /configure again.');
-    stopConsoleForLink(state.link.id);
+    // Aternos sends this when the server page changed (start, stop, restart)
+    // or the console session ended. It is not proof that the saved Aternos
+    // session is invalid, so reconnect instead of killing live chat until
+    // someone toggles the setting off and on again.
+    // The socket itself may still be usable; reopen the console stream first
+    // and only cycle the socket if that does not bring it back.
+    state.streamReady = false;
+    state.reloads = (state.reloads || 0) + 1;
+    console.warn('[console] Aternos asked for a reload for ' + displayAddress(state.link) + '; restarting the console stream.');
+    if (state.reloads <= 2 && state.ws?.readyState === 1) {
+      beginConsoleStream(state, true);
+      return;
+    }
+    try { state.ws?.close(1000, 'console reload'); } catch {}
+    scheduleConsoleReconnect(state);
+    return;
+  }
+  if (packet.type === 'disconnected') {
+    // Aternos keeps the WebSocket open when the Minecraft server stops or
+    // restarts, but the console stream is gone. Without this the bot looked
+    // connected forever and live chat silently died after /restart. Ask for
+    // the stream again; a fresh socket is only opened if that keeps failing.
+    state.streamReady = false;
+    state.reloads = (state.reloads || 0) + 1;
+    console.warn('[console] Aternos closed the server console for ' + displayAddress(state.link) + '; restarting the console stream.');
+    if (state.reloads > 2 || state.ws?.readyState !== 1) {
+      try { state.ws?.close(1000, 'server console disconnected'); } catch {}
+      scheduleConsoleReconnect(state);
+      return;
+    }
+    beginConsoleStream(state, true);
     return;
   }
   if (packet.type === 'ready') {
@@ -2478,6 +2627,7 @@ function handleConsoleMessage(state, raw) {
   if (packet.type === 'started' && (!packet.stream || packet.stream === 'console')) {
     state.streamReady = true;
     state.attempt = 0;
+    state.reloads = 0;
     return;
   }
   // Aternos normally tags console lines with stream: "console", but tolerate
@@ -2493,13 +2643,9 @@ function handleConsoleMessage(state, raw) {
     if (joined) prewarmConsoleHead(state.link, joined);
     return;
   }
-  const key = chat.player + '\u0000' + chat.message;
-  const now = Date.now();
-  // Only drop an identical packet that arrives almost instantly twice. A real
-  // player spamming the same message must still reach Discord.
-  if (state.recent.has(key) && now - state.recent.get(key) < CONSOLE_DUPLICATE_WINDOW_MS) return;
-  state.recent.set(key, now);
-  while (state.recent.size > 32) state.recent.delete(state.recent.keys().next().value);
+  // Never deduplicate by player+message. Aternos line packets carry no event
+  // id, so ten real identical messages looked like one repeated packet and
+  // the tenth was silently dropped. Losing chat is worse than a rare replay.
   queueConsoleChat(state, chat);
 }
 
@@ -2642,11 +2788,14 @@ function syncConsoleForLink(link, attempt = 0) {
     reconnectTimer: null,
     batchTimer: null,
     batchStartedAt: 0,
+    createdAt: Date.now(),
+    openedAt: 0,
+    lastStartRetryAt: 0,
     pendingChats: [],
     queue: Promise.resolve(),
-    recent: new Map(),
   };
   consoleStreams.set(link.id, state);
+  prewarmLiveChatHeads(link);
   connectConsoleSocket(state).catch((err) => {
     if (!state.closed) {
       console.warn('[console] connection failed for ' + displayAddress(link) + ': ' + err.message);
@@ -2684,6 +2833,46 @@ function syncConsolesForGuild(guildId) {
 
 function resumePersistedConsoles() {
   for (const link of links.values()) syncConsoleForLink(link);
+}
+
+// Aternos keeps the saved console socket only for a while. After a bot
+// restart, a start/stop/restart, or a dropped gateway the stream could be
+// missing with live chat still enabled, and nothing ever re-created it. This
+// watchdog makes live chat self-heal instead of waiting for the channel to be
+// re-selected in /settings.
+let consoleWatchdog = null;
+function startConsoleWatchdog() {
+  if (consoleWatchdog) return;
+  consoleWatchdog = setInterval(() => {
+    if (!activeClient?.isReady?.()) return;
+    for (const link of links.values()) {
+      if (!shouldStreamLiveChat(link)) continue;
+      const state = consoleStreams.get(String(link.id));
+      if (!state) {
+        syncConsoleForLink(link);
+        continue;
+      }
+      if (state.closed || state.streamReady) continue;
+      const openedAt = Number(state.openedAt) || Number(state.createdAt) || 0;
+      const age = openedAt ? Date.now() - openedAt : 0;
+      if (age < 60_000) continue;
+      // A socket can stay open while Aternos never confirms the console
+      // stream, which is how live chat used to die when the bot restarted while
+      // the server was offline. Ask for the stream again before cycling the
+      // entire socket.
+      if (Date.now() - Number(state.lastStartRetryAt || 0) >= 55_000) {
+        state.lastStartRetryAt = Date.now();
+        console.warn('[console] console stream has not confirmed for ' + displayAddress(link) + '; asking again.');
+        beginConsoleStream(state, true);
+      }
+      if (age >= 180_000) {
+        console.warn('[console] console stream did not recover for ' + displayAddress(link) + '; reconnecting.');
+        try { state.ws?.close(1000, 'console not ready'); } catch {}
+        scheduleConsoleReconnect(state);
+      }
+    }
+  }, 60_000);
+  consoleWatchdog.unref?.();
 }
 
 function stopAllConsoles() {
@@ -3084,6 +3273,7 @@ class BotManager {
       try { await ensureEditionEmojis(client); } catch (err) { logWarn(`[bot] edition emoji setup failed: ${err?.message || err}`); }
       try {
         resumePersistedConsoles();
+        startConsoleWatchdog();
         const liveCount = [...links.values()].filter((link) => shouldStreamLiveChat(link)).length;
         if (liveCount) logInfo('[storage] live chat resumed for ' + liveCount + ' saved server link' + (liveCount === 1 ? '' : 's') + '.');
       } catch (err) { logWarn('[storage] could not resume live chat: ' + (err?.message || err)); }
@@ -3093,7 +3283,7 @@ class BotManager {
       } catch (err) {
         logFail(`[bot] command registration failed: ${err.message}`);
       }
-      const invite = `https://discord.com/api/oauth2/authorize?client_id=${client.application.id}&permissions=2147568640&scope=bot%20applications.commands`;
+      const invite = `https://discord.com/api/oauth2/authorize?client_id=${client.application.id}&permissions=${BOT_INVITE_PERMISSIONS}&scope=bot%20applications.commands`;
       logInfo(`[bot] Invite: ${paint(invite, ANSI.blue)}`);
     });
 
@@ -3535,7 +3725,10 @@ class BotManager {
   async cmdStatus(interaction) {
     const link = await this.requireLink(interaction);
     if (!link) return;
-    const status = await getLinkStatus(link);
+    // /status must never show the 45-second cache: during start/stop
+    // transitions that cache was reporting the previous state.
+    invalidateStatus(link.id);
+    const status = await getLinkStatus(link, { force: true });
     if (status.errorCode === 'BUSY') {
       return this.reply(interaction, { embeds: [new EmbedBuilder()
         .setColor(0xf59e0b)
@@ -3571,7 +3764,8 @@ class BotManager {
   async cmdPlayers(interaction) {
     const link = await this.requireLink(interaction);
     if (!link) return;
-    const status = await getLinkStatus(link);
+    invalidateStatus(link.id);
+    const status = await getLinkStatus(link, { force: true });
     if (status.errorCode === 'BUSY') {
       return this.reply(interaction, { embeds: [new EmbedBuilder()
         .setColor(0xf59e0b)

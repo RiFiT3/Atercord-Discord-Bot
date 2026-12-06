@@ -6,7 +6,7 @@
 It can also stop, restart, and check the server without keeping the Aternos panel open.</p>
 
 <p>
-  <a href="https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=2147568640&scope=bot%20applications.commands"><img src="https://img.shields.io/badge/Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Add Atercord to Discord"></a>
+  <a href="https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=3221310464&scope=bot%20applications.commands"><img src="https://img.shields.io/badge/Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Add Atercord to Discord"></a>
   <a href="https://discord.gg/ZQJWE6qv7k"><img src="https://img.shields.io/badge/Join_Support-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Apexion Discord"></a>
   <a href="https://github.com/RiFiT3/Atercord-Discord-Bot/releases"><img src="https://img.shields.io/badge/Download-v1.0.0-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download Atercord"></a>
 </p>
@@ -22,7 +22,7 @@ It can also stop, restart, and check the server without keeping the Aternos pane
 
 ## Use the hosted bot
 
-[Add Atercord to your Discord server](https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=2147568640&scope=bot%20applications.commands)
+[Add Atercord to your Discord server](https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=3221310464&scope=bot%20applications.commands)
 
 After adding it, run `/configure` in your server.
 
@@ -51,13 +51,13 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 
 Replies are private. Run `/configure` again to switch servers.
 
-`/status` and `/players` reuse the last check for up to 45 seconds so they reply fast. `/start`, `/stop`, and `/restart` clear that cache.
+`/status` and `/players` always fetch a fresh Aternos status, including starting, loading, preparing, queue, saving, stopping, and restarting states. Internal background checks are cached for up to 45 seconds to avoid rate limits.
 
 ### Live chat and alerts
 
 Run `/settings` as someone with **Manage Server**. The panel has three controls:
 
-- **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored.
+- **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored. The console reconnects automatically after the bot or server restarts and while the Aternos server is offline, so reselecting the channel is not needed.
 - **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`.
 - **Auto status** notifies the person who used `/start` or `/restart` when the server comes online. It removes that command's reply and sends the online update as an ephemeral message only they can see, including the Aternos offline countdown when available. If the interaction has expired, it falls back to a DM. Stopping a server does not send an auto status notice.
 

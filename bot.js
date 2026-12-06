@@ -1234,7 +1234,34 @@ class AternosClient {
   }
 
   start(creds) { return this.runAction(creds, 'start'); }
-  stop(creds) { return this.runAction(creds, 'stop'); }
+  async stop(creds) {
+    // Aternos sometimes rejects the first stop while it is still finishing a
+    // start/restart, then accepts the identical request a moment later. Retry
+    // here instead of making the user type /stop twice, and check the page
+    // between attempts so an already-accepted stop is not sent again.
+    let last = null;
+    const deadline = Date.now() + 12_000;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const page = await this.fetchPage(creds).catch(() => null);
+      const state = page?.state?.status || '';
+      if (['offline', 'crashed', 'stopping', 'saving'].includes(state)) {
+        return { success: true, message: '', state: page.state };
+      }
+      last = await this.runAction(creds, 'stop').catch((err) => ({
+        success: false,
+        message: err?.message || 'Aternos did not accept the stop request.',
+      }));
+      if (last.success) return last;
+      if (last.code === 'INVALID_SESSION' || /invalid|expired|re-link/i.test(last.message || '')) break;
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(3_000, 700 * (attempt + 1))));
+      const check = await this.fetchPage(creds).catch(() => null);
+      if (check && ['offline', 'crashed', 'stopping', 'saving'].includes(check.state.status)) {
+        return { success: true, message: '', state: check.state };
+      }
+    }
+    return last || { success: false, message: 'Aternos did not accept the stop request. Try again in a moment.' };
+  }
   async restart(creds) {
     // Some Aternos servers reject /restart even though stop + start works.
     // Never let a thrown restart request skip that fallback.
@@ -2813,15 +2840,29 @@ function beginConsoleStream(state, resend = false) {
     state.pendingStreamStart = true;
     return;
   }
-  const firstStart = !state.started;
   state.started = true;
   try {
     state.ws.send(JSON.stringify({ stream: 'console', type: 'start' }));
-    if (firstStart) console.log('[console] live chat connected for ' + displayAddress(state.link) + '.');
   } catch (err) {
     console.warn('[console] could not start stream for ' + displayAddress(state.link) + ': ' + err.message);
     state.ws.close();
   }
+}
+
+// Treat any real console output as proof that the stream is alive. Aternos
+// does not always send the "connected"/"started" packets, and without this the
+// watchdog used to think a working console was dead and cycle the socket.
+function markConsoleReady(state, { gate = false } = {}) {
+  if (!state || state.closed || state.streamReady) return;
+  state.streamReady = true;
+  state.pendingStreamStart = false;
+  state.attempt = 0;
+  state.reloads = 0;
+  if (state.startTimer) clearTimeout(state.startTimer);
+  state.startTimer = null;
+  clearConsoleStreamRetry(state);
+  if (gate) beginConsoleReplayGate(state);
+  console.log('[console] live chat connected for ' + displayAddress(state.link) + '.');
 }
 
 function clearConsoleStreamRetry(state) {
@@ -2870,11 +2911,10 @@ function parsePlayerJoin(line) {
   return match ? cleanPlayerName(match[1]) : '';
 }
 
-// A single line is forwarded as soon as it arrives. Only a burst is grouped
-// into one message, and then for a very short window, so spam still appears
-// almost instantly instead of waiting out a fixed delay.
-const CONSOLE_CHAT_BATCH_MS = 25;
-const CONSOLE_CHAT_BATCH_SIZE = 20;
+// Every chat line is forwarded the instant Aternos sends it. There is no
+// batching delay at all: only lines that are already waiting when a send
+// starts are joined into the same message, so ordinary chat and spam both
+// appear immediately.
 const CONSOLE_CHAT_BACKLOG = 200;
 // Messages kept in flight at once. Discord allows five requests per five
 // seconds per channel; two parallel sends keeps a spam burst moving without
@@ -3017,45 +3057,46 @@ function createLimiter(max) {
 
 function flushConsoleChats(state) {
   if (!state) return null;
-  if (state.batchTimer) clearTimeout(state.batchTimer);
-  state.batchTimer = null;
   const chats = state.pendingChats.splice(0);
   if (!chats.length || state.closed) return null;
-  // Sends run in parallel (bounded by CONSOLE_CHAT_MAX_INFLIGHT) instead of
-  // one after another, so a burst is not serialized behind each message's
-  // REST round-trip.
-  const task = async () => {
+  // Sends are launched side by side (bounded by CONSOLE_CHAT_MAX_INFLIGHT)
+  // instead of one after another, so a burst is not serialized behind each
+  // message's REST round-trip.
+  state.sending = (state.sending || 0) + 1;
+  const task = (async () => {
     try {
       await state.inflight.acquire();
       try {
-        await relayConsoleChats(state.link, chats);
+        if (!state.closed) await relayConsoleChats(state.link, chats);
       } finally {
         state.inflight.release();
       }
     } catch (err) {
       console.warn('[console] could not forward chat: ' + err.message);
+    } finally {
+      state.sending -= 1;
+      // Lines that arrived during this send are forwarded right away, with no
+      // timer, so a burst keeps moving at full speed.
+      if (state.sending < CONSOLE_CHAT_MAX_INFLIGHT && state.pendingChats.length && !state.closed) flushConsoleChats(state);
     }
-  };
-  state.queue = state.queue.then(task).catch(() => {});
-  return state.queue;
+  })();
+  task.catch(() => {});
+  return task;
 }
 
 function queueConsoleChat(state, chat) {
   if (!state || state.closed) return;
-  // Coalesce bursts into one Discord message. This avoids the channel's
-  // rate limit turning rapid chat into a multi-second backlog.
+  // Lines that arrive while a message is already being sent travel together in
+  // the next one; this keeps a spam burst from turning into a long backlog
+  // while still forwarding the first line with no delay whatsoever.
   if (state.pendingChats.length >= CONSOLE_CHAT_BACKLOG) state.pendingChats.shift();
   state.pendingChats.push(chat);
-  // The first line of a burst is never delayed; grouping only starts once a
-  // second line lands inside the same short window.
-  if (state.pendingChats.length >= CONSOLE_CHAT_BATCH_SIZE) {
-    flushConsoleChats(state);
-    return;
-  }
-  if (state.batchTimer) return;
-  state.batchTimer = setTimeout(() => flushConsoleChats(state), CONSOLE_CHAT_BATCH_MS);
-  state.batchTimer.unref?.();
+  if (state.sending >= CONSOLE_CHAT_MAX_INFLIGHT) return;
+  flushConsoleChats(state);
 }
+
+const consoleReconnectLogAt = new Map();
+const consoleConnectLogAt = new Map();
 
 function scheduleConsoleReconnect(state) {
   if (!state || state.closed || state.reconnectTimer) return;
@@ -3082,7 +3123,14 @@ function scheduleConsoleReconnect(state) {
     syncConsoleForLink(state.link, nextAttempt);
   }, delay);
   state.reconnectTimer.unref?.();
-  console.warn('[console] disconnected from ' + displayAddress(state.link) + '; retrying in ' + Math.round(delay / 1000) + 's.');
+  // Reconnects are routine; logging every attempt filled the console during a
+  // network hiccup. Only report one every few minutes.
+  const key = String(state.link.id);
+  const now = Date.now();
+  if (now - Number(consoleReconnectLogAt.get(key) || 0) > 300_000) {
+    consoleReconnectLogAt.set(key, now);
+    console.warn('[console] disconnected from ' + displayAddress(state.link) + '; retrying in ' + Math.round(delay / 1000) + 's.');
+  }
 }
 
 function consoleHandshakeHeaders(link) {
@@ -3144,8 +3192,8 @@ function handleConsoleMessage(state, raw) {
     state.startTimer = null;
     clearConsoleStreamRetry(state);
     if (isConsoleStatusActive(mapped.status)) {
-      state.attempt = 0;
-      state.reloads = 0;
+      // Do not reset the reconnect backoff here. An online status does not
+      // prove the console stream started; only markConsoleReady does that.
       if (!state.streamReady) beginConsoleStream(state, true);
     } else {
       // The console stream does not exist while the server is offline, queued,
@@ -3222,29 +3270,19 @@ function handleConsoleMessage(state, raw) {
   if (packet.type === 'connected') {
     // Some gateway versions omit the console "started" packet, so treat a
     // connected console as ready as soon as it arrives.
-    state.streamReady = true;
-    state.pendingStreamStart = false;
-    beginConsoleReplayGate(state);
-    state.attempt = 0;
-    if (state.startTimer) clearTimeout(state.startTimer);
-    state.startTimer = null;
-    clearConsoleStreamRetry(state);
+    markConsoleReady(state, { gate: true });
     return;
   }
   if (packet.type === 'started' && (!packet.stream || packet.stream === 'console')) {
-    state.streamReady = true;
-    state.pendingStreamStart = false;
-    beginConsoleReplayGate(state);
-    state.attempt = 0;
-    state.reloads = 0;
-    if (state.startTimer) clearTimeout(state.startTimer);
-    state.startTimer = null;
-    clearConsoleStreamRetry(state);
+    markConsoleReady(state, { gate: true });
     return;
   }
   // Aternos normally tags console lines with stream: "console", but tolerate
   // older/newer gateways that only send type: "line".
   if (packet.type !== 'line' || (packet.stream && packet.stream !== 'console')) return;
+  // A line proves the stream is live even when Aternos skipped its
+  // confirmation packets.
+  markConsoleReady(state);
   // Ignore replays of earlier console output; only new chat after the
   // stream started belongs in Discord.
   if (!state.streamReady) return;
@@ -3255,12 +3293,20 @@ function handleConsoleMessage(state, raw) {
   // saved anchor is matched, normal forwarding resumes with no deduplication,
   // so repeated identical live messages are still all delivered.
   if (!acceptConsoleChat(state, chat)) return;
+  // Start uploading a new player's face the moment they type, in parallel with
+  // the send itself, so their very next line already carries the head.
+  if (getGuildSettings(state.link.guildId).playerHeads && !headEmoji(chat.player, state.link.guildId)) {
+    prepareConsoleChatHeads([chat], state.link.guildId).catch(() => {});
+  }
   queueConsoleChat(state, chat);
 }
 
 function handleConsoleError(state, message) {
   if (state.closed) return;
   const text = String(message || 'unknown socket error').slice(0, 300);
+  // wreq reports this after a socket has already been closed or replaced.
+  // It is not a connection failure and used to look like a reconnect loop.
+  if (/connection not found|not opened|already closed/i.test(text)) return;
   const status = text.match(/\b(401|403)\b/);
   if (status) {
     state.fatal = true;
@@ -3323,7 +3369,12 @@ async function connectConsoleSocket(state) {
     socket.onmessage = (event) => handleConsoleMessage(state, event?.data);
     socket.onerror = (event) => handleConsoleError(state, event?.message || event?.error?.message || 'browser socket error');
     socket.onclose = (event) => handleConsoleClose(state, event?.code);
-    console.log('[console] connecting with browser TLS for ' + displayAddress(state.link) + '.');
+    const key = String(state.link.id);
+    const now = Date.now();
+    if (now - Number(consoleConnectLogAt.get(key) || 0) > 300_000) {
+      consoleConnectLogAt.set(key, now);
+      console.log('[console] connecting with browser TLS for ' + displayAddress(state.link) + '.');
+    }
   } else {
     let socket;
     try {
@@ -3405,14 +3456,13 @@ function syncConsoleForLink(link, attempt = 0) {
     connectTimer: null,
     keepaliveTimer: null,
     reconnectTimer: null,
-    batchTimer: null,
+    sending: 0,
     lastConsoleCloseLogAt: 0,
     createdAt: Date.now(),
     openedAt: 0,
     lastStartRetryAt: 0,
     pendingChats: [],
     inflight: createLimiter(CONSOLE_CHAT_MAX_INFLIGHT),
-    queue: Promise.resolve(),
   };
   consoleStreams.set(link.id, state);
   connectConsoleSocket(state).catch((err) => {
@@ -3433,12 +3483,10 @@ function stopConsoleForLink(linkId) {
   if (state.connectTimer) clearTimeout(state.connectTimer);
   if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
   if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
-  if (state.batchTimer) clearTimeout(state.batchTimer);
   state.startTimer = null;
   state.connectTimer = null;
   state.keepaliveTimer = null;
   state.reconnectTimer = null;
-  state.batchTimer = null;
   state.pendingChats.length = 0;
   state.opened = false;
   consoleStreams.delete(String(linkId));
@@ -3481,19 +3529,13 @@ function startConsoleWatchdog() {
       const openedAt = Number(state.openedAt) || Number(state.createdAt) || 0;
       const age = openedAt ? Date.now() - openedAt : 0;
       if (age < 60_000) continue;
-      // A socket can stay open while Aternos never confirms the console
-      // stream, which is how live chat used to die when the bot restarted while
-      // the server was offline. Ask for the stream again before cycling the
-      // entire socket.
+      // Re-request quietly. Cycling the whole socket here caused a reconnect
+      // loop and "WebSocket connection not found" errors whenever Aternos was
+      // slow to confirm; an open socket is still useful and will confirm as
+      // soon as the server produces console output.
       if (Date.now() - Number(state.lastStartRetryAt || 0) >= 55_000) {
         state.lastStartRetryAt = Date.now();
-        console.warn('[console] console stream has not confirmed for ' + displayAddress(link) + '; asking again.');
         beginConsoleStream(state, true);
-      }
-      if (age >= 180_000) {
-        console.warn('[console] console stream did not recover for ' + displayAddress(link) + '; reconnecting.');
-        try { state.ws?.close(1000, 'console not ready'); } catch {}
-        scheduleConsoleReconnect(state);
       }
     }
   }, 60_000);

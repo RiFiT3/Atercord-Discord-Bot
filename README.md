@@ -41,8 +41,8 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 | --- | --- |
 | `/configure` | Links a server with your `ATERNOS_SESSION` cookie |
 | `/start` | Starts the linked server |
-| `/stop` | Stops it; says it is already offline when it is stopped |
-| `/restart` | Restarts it; starts it instead when it is offline |
+| `/stop` | Stops it; says it is already offline when stopped, or already stopping while it shuts down |
+| `/restart` | Restarts it; starts it instead when it is offline, and says already restarting while it boots |
 | `/status` | Address, software, version, MOTD, and player count |
 | `/players` | Who is online right now |
 | `/settings` | Admin panel for live chat, player heads, automatic status, and queue confirmation |

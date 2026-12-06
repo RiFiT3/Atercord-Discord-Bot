@@ -1245,8 +1245,10 @@ class AternosClient {
       const page = await this.fetchPage(creds).catch(() => null);
       const state = page?.state?.status || '';
       if (['offline', 'crashed', 'stopping', 'saving'].includes(state)) {
-        // A stop on an already stopped server should say so, not "Stopping".
-        const message = state === 'offline' || state === 'crashed' ? 'already-offline' : '';
+        // Say what is actually happening instead of starting another stop.
+        const message = state === 'offline' || state === 'crashed'
+          ? 'already-offline'
+          : 'already-stopping';
         return { success: true, message, state: page.state };
       }
       last = await this.runAction(creds, 'stop').catch((err) => ({
@@ -1274,7 +1276,18 @@ class AternosClient {
         success: false,
         message: err?.message || 'Start failed.',
       }));
-      return { ...started, effectiveAction: 'start' };
+      // It is a start internally, but the reply should still say "Restarting".
+      return { ...started, effectiveAction: 'start', displayAction: 'restart' };
+    }
+    if (['starting', 'loading', 'restarting'].includes(status)) {
+      // A second /restart while the first one is booting must not stop or
+      // restart the server again.
+      return {
+        success: true,
+        message: 'already-restarting',
+        state: before.state,
+        effectiveAction: 'restart',
+      };
     }
     // Some Aternos servers reject /restart even though stop + start works.
     // Never let a thrown restart request skip that fallback.
@@ -2097,6 +2110,8 @@ function actionMessage(link, action, { ok = false, note = '' } = {}) {
   if (!ok) return { title: 'Command failed', text: 'could not complete that request.' };
   if (note === 'already-online') return { title: 'Already online', text: 'already online.' };
   if (note === 'already-starting') return { title: 'Already starting', text: 'already starting.' };
+  if (note === 'already-restarting') return { title: 'Already restarting', text: 'already restarting.' };
+  if (note === 'already-stopping') return { title: 'Already stopping', text: 'already stopping.' };
   if (note === 'already-offline') return { title: 'Already offline', text: 'already offline.' };
   if (action === 'start') return { title: 'Starting', text: 'starting. Use `/status` to check.' };
   if (action === 'stop') return { title: 'Stopping', text: 'stopping. Use `/status` to check.' };
@@ -4658,6 +4673,7 @@ class BotManager {
     if (!result.success) return this.reply(interaction, { embeds: [errorEmbed(result.message)] });
     const settings = getGuildSettings(interaction.guildId);
     const effectiveAction = result.effectiveAction || action;
+    const displayAction = result.displayAction || effectiveAction;
     const queueState = effectiveAction !== 'stop' && result.state?.status === 'queue' ? result.state : null;
     const queueHint = queueState || (effectiveAction !== 'stop' && result.state?.queue ? result.state : null);
     if (action === 'stop') {
@@ -4666,6 +4682,9 @@ class BotManager {
       // remove the old "Join now!" notice from a previous start.
       cancelStartNotification(link.id);
       void deleteOnlineNoticesForLink(link.id).catch(() => {});
+    } else if (result.message === 'already-restarting') {
+      // Leave the existing console stream and watcher alone. This /restart did
+      // not send a new action.
     } else {
       // A socket opened while the server was offline can be stale. Force a
       // fresh console connection whenever a server is started or restarted.
@@ -4692,11 +4711,11 @@ class BotManager {
       refreshQueueReply();
       return;
     }
-    const message = actionMessage(link, effectiveAction, { ok: true, note: result.message });
+    const message = actionMessage(link, displayAction, { ok: true, note: result.message });
     const colors = { start: 0x10b981, stop: 0xf97316, restart: 0xf59e0b };
     const embed = new EmbedBuilder()
-      .setColor(colors[effectiveAction] || colors.start)
-      .setTitle(`${actionEmoji(effectiveAction)} ${message.title}`)
+      .setColor(colors[displayAction] || colors.start)
+      .setTitle(`${actionEmoji(displayAction)} ${message.title}`)
       .setDescription(`${editionAddress(displayAddress(link), link)} is ${message.text}`)
       .setFooter({ text: 'Use /status to follow progress.' })
       .setTimestamp();

@@ -240,6 +240,9 @@ async function ensureEditionEmojis(client) {
     console.warn('[bot] could not read application emojis:', err?.code || err?.message);
     return;
   }
+  // The same fetch also warms the skin-head catalog. Without this, the first
+  // chat from every new player waits for another emoji listing.
+  cacheAppHeadEmojiCatalog(existing);
   for (const item of EDITION_EMOJI_FILES) {
     let emoji = existing.find((candidate) => candidate.name === item.name);
     if (!emoji) {
@@ -1245,7 +1248,7 @@ async function pingMinecraftServer(address, options = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// In-memory server links (this edition has no database)
+// Server links (persisted to a local JSON file)
 // ---------------------------------------------------------------------------
 const links = new Map();
 const userLinkIds = new Map();
@@ -1757,6 +1760,22 @@ const headEmojis = new Map();
 // Guild emojis are a fallback for bots that cannot use application emojis.
 // Keys are "guildId:playername" because those tokens are guild-specific.
 const guildHeadEmojis = new Map();
+// Application emoji names are stable, so list them once per process instead of
+// fetching (and deleting old faces) on every new player's first chat.
+let appHeadEmojiCatalog = null;
+
+function cacheAppHeadEmojiCatalog(existing) {
+  appHeadEmojiCatalog = new Map();
+  for (const emoji of existing?.values?.() || []) {
+    if (/^hd5_/.test(emoji.name)) {
+      appHeadEmojiCatalog.set(emoji.name, '<:' + emoji.name + ':' + emoji.id + '>');
+    } else if (/^(head_|hd2_|hd3_|hd4_)/.test(emoji.name)) {
+      // Remove faces from old naming schemes. This is best-effort; a failed
+      // delete never blocks chat.
+      emoji.delete().catch((err) => console.warn('[bot] could not remove old ' + emoji.name + ' face: ' + (err?.message || err)));
+    }
+  }
+}
 
 function guildHeadKey(guildId, name) {
   return `${guildId}:${String(name || '').toLowerCase()}`;
@@ -1804,31 +1823,41 @@ async function syncHeadEmojis(client, names, token = '', guild = null) {
   }
 }
 
+// One upload per skin even when several chat lines arrive while the first
+// upload is still running. This keeps the first message quick and avoids
+// duplicate emoji uploads during a burst.
+const headFetches = new Map();
+function ensureHeadEmoji(name, guildId, guild) {
+  const remaining = cleanPlayerName(name);
+  if (!remaining || !activeClient) return Promise.resolve('');
+  const cached = headEmoji(remaining, guildId);
+  if (cached) return Promise.resolve(cached);
+  const key = String(guildId || '') + ':' + remaining.toLowerCase();
+  const running = headFetches.get(key);
+  if (running) return running;
+  const task = syncHeadEmojis(activeClient, [remaining], activeClient.token, guild)
+    .then(() => headEmoji(remaining, guildId) || '')
+    .catch(() => '')
+    .finally(() => headFetches.delete(key));
+  headFetches.set(key, task);
+  return task;
+}
+
 async function syncHeadEmojisInner(client, names, guild = null) {
   const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
   if (!unique.length) return { created: 0 };
   const missing = unique.filter((name) => !headEmoji(name, guild?.id));
   if (!missing.length) return { created: 0 };
   const app = client?.application;
-  let existing = null;
-  if (app?.emojis) {
-    existing = await app.emojis.fetch().catch((err) => {
+  if (!appHeadEmojiCatalog && app?.emojis) {
+    const existing = await app.emojis.fetch().catch((err) => {
       console.warn(`[bot] could not read application emojis: ${err?.code || err?.message}`);
       return null;
     });
-  }
-  if (existing) for (const emoji of [...existing.values()]) {
-    if (!/^(head_|hd2_|hd3_|hd4_)/.test(emoji.name)) continue;
-    try {
-      await emoji.delete();
-      existing.delete(emoji.id);
-    } catch (err) {
-      console.warn(`[bot] could not remove old ${emoji.name} face:`, err?.message || err);
-    }
+    cacheAppHeadEmojiCatalog(existing);
   }
 
-  const byToken = new Map();
-  for (const emoji of existing?.values?.() || []) byToken.set(emoji.name, `<:${emoji.name}:${emoji.id}>`);
+  const byToken = appHeadEmojiCatalog || new Map();
   for (const name of [...missing]) {
     const token = byToken.get(emojiTokenName(name));
     if (token) {
@@ -1855,7 +1884,9 @@ async function syncHeadEmojisInner(client, names, guild = null) {
         name: emojiTokenName(name),
       });
       if (!emoji) continue;
-      rememberHeadEmoji(headEmojis, name.toLowerCase(), `<:${emoji.name}:${emoji.id}>`);
+      const token = `<:${emoji.name}:${emoji.id}>`;
+      rememberHeadEmoji(headEmojis, name.toLowerCase(), token);
+      appHeadEmojiCatalog?.set(emoji.name, token);
       created += 1;
     } catch (err) {
       console.warn(`[bot] could not upload ${name} face:`, err?.message || err);
@@ -2183,10 +2214,11 @@ function beginConsoleStream(state, resend = false) {
   if (!state || state.closed) return;
   if (state.started && !resend) return;
   if (state.ws?.readyState !== 1) return;
+  const firstStart = !state.started;
   state.started = true;
   try {
     state.ws.send(JSON.stringify({ stream: 'console', type: 'start' }));
-    console.log('[console] live chat connected for ' + displayAddress(state.link) + '.');
+    if (firstStart) console.log('[console] live chat connected for ' + displayAddress(state.link) + '.');
   } catch (err) {
     console.warn('[console] could not start stream for ' + displayAddress(state.link) + ': ' + err.message);
     state.ws.close();
@@ -2210,29 +2242,124 @@ function parsePlayerChat(line) {
   return message ? { player, message } : null;
 }
 
-async function relayConsoleChat(link, chat) {
-  if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
+const CONSOLE_CHAT_BATCH_MS = 120;
+const CONSOLE_CHAT_BATCH_MAX_MS = 500;
+const CONSOLE_CHAT_BATCH_SIZE = 20;
+const CONSOLE_CHAT_BACKLOG = 200;
+const CONSOLE_DUPLICATE_WINDOW_MS = 120;
+const CONSOLE_HEADS_WAIT_MS = 200;
+
+function consoleChatLine(chat, showHeads, guildId) {
+  const prefix = showHeads ? ((headEmoji(chat.player, guildId) || '👤') + ' ') : '';
+  return (prefix + '**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
+}
+
+function chunkConsoleChats(chats, showHeads, guildId) {
+  const chunks = [];
+  let chunk = [];
+  let length = 0;
+  for (const chat of chats) {
+    const lineLength = consoleChatLine(chat, showHeads, guildId).length;
+    const nextLength = length + (chunk.length ? 1 : 0) + lineLength;
+    if (chunk.length && nextLength > 1900) {
+      chunks.push(chunk);
+      chunk = [];
+      length = 0;
+    }
+    chunk.push(chat);
+    length += (chunk.length > 1 ? 1 : 0) + lineLength;
+  }
+  if (chunk.length) chunks.push(chunk);
+  return chunks;
+}
+
+async function relayConsoleChats(link, chats) {
+  if (!chats?.length || !shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
   const settings = getGuildSettings(link.guildId);
   if (!settings.liveChatChannelId || !activeClient) return;
   let channel = activeClient.channels.cache.get(settings.liveChatChannelId);
   if (!channel) channel = await activeClient.channels.fetch(settings.liveChatChannelId).catch(() => null);
   if (!channel?.isTextBased?.()) return;
 
-  let prefix = '';
+  // Start the first-time head uploads before the send so the first message can
+  // often include the skin. Never wait long enough for a slow skin host to
+  // make chat feel delayed; the message is edited when the face arrives.
+  const headPromises = [];
   if (settings.playerHeads) {
-    if (!headEmoji(chat.player, link.guildId)) {
-      // Head uploads can be slow. Do them in the background so a skin request
-      // never blocks the chat line itself.
-      syncHeadEmojis(activeClient, [chat.player], activeClient.token, channel.guild).catch(() => {});
+    const waiting = new Set();
+    for (const chat of chats) {
+      const key = String(chat.player || '').toLowerCase();
+      if (waiting.has(key) || headEmoji(chat.player, link.guildId)) continue;
+      waiting.add(key);
+      headPromises.push(ensureHeadEmoji(chat.player, link.guildId, channel.guild));
     }
-    prefix = (headEmoji(chat.player, link.guildId) || '👤') + ' ';
+    if (headPromises.length) {
+      await Promise.race([
+        Promise.all(headPromises),
+        new Promise((resolve) => setTimeout(resolve, CONSOLE_HEADS_WAIT_MS)),
+      ]);
+    }
   }
+
   if (getLink(link.id) !== link) return;
   const latest = getGuildSettings(link.guildId);
   if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id) return;
-  if (!latest.playerHeads && prefix) prefix = '';
-  const content = (prefix + '**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
-  await channel.send({ content, allowedMentions: { parse: [] } });
+
+  const showHeads = latest.playerHeads;
+  const chunks = chunkConsoleChats(chats, showHeads, link.guildId);
+  const sent = [];
+  for (const chunk of chunks) {
+    const content = chunk.map((chat) => consoleChatLine(chat, showHeads, link.guildId)).join('\n').slice(0, 2000);
+    const message = await channel.send({ content, allowedMentions: { parse: [] } });
+    sent.push({ message, chats: chunk, content });
+  }
+
+  if (!headPromises.length || !showHeads) return;
+  // Detached on purpose: a skin that is still downloading must not hold up
+  // the next burst of chat messages. The first message gets its head icon as
+  // soon as the upload finishes.
+  void Promise.all(headPromises).then(async () => {
+    if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
+    const current = getGuildSettings(link.guildId);
+    if (!current.playerHeads || current.liveChatChannelId !== channel.id) return;
+    for (const item of sent) {
+      const content = item.chats
+        .map((chat) => consoleChatLine(chat, true, link.guildId))
+        .join('\n')
+        .slice(0, 2000);
+      if (content === item.content) continue;
+      await item.message.edit({ content, allowedMentions: { parse: [] } }).catch(() => {});
+    }
+  }).catch(() => {});
+}
+
+function flushConsoleChats(state) {
+  if (!state) return;
+  if (state.batchTimer) clearTimeout(state.batchTimer);
+  state.batchTimer = null;
+  const chats = state.pendingChats.splice(0);
+  state.batchStartedAt = 0;
+  if (!chats.length || state.closed) return;
+  state.queue = state.queue
+    .then(() => relayConsoleChats(state.link, chats))
+    .catch((err) => console.warn('[console] could not forward chat: ' + err.message));
+}
+
+function queueConsoleChat(state, chat) {
+  if (!state || state.closed) return;
+  // Coalesce bursts into one Discord message. This avoids the channel's
+  // rate limit turning rapid chat into a multi-second backlog.
+  if (state.pendingChats.length >= CONSOLE_CHAT_BACKLOG) state.pendingChats.shift();
+  state.pendingChats.push(chat);
+  if (!state.batchStartedAt) state.batchStartedAt = Date.now();
+  const elapsed = Date.now() - state.batchStartedAt;
+  if (state.pendingChats.length >= CONSOLE_CHAT_BATCH_SIZE || elapsed >= CONSOLE_CHAT_BATCH_MAX_MS) {
+    flushConsoleChats(state);
+    return;
+  }
+  if (state.batchTimer) clearTimeout(state.batchTimer);
+  state.batchTimer = setTimeout(() => flushConsoleChats(state), CONSOLE_CHAT_BATCH_MS);
+  state.batchTimer.unref?.();
 }
 
 function scheduleConsoleReconnect(state) {
@@ -2283,7 +2410,12 @@ function handleConsoleOpen(state) {
   state.opened = true;
   if (state.connectTimer) clearTimeout(state.connectTimer);
   state.connectTimer = null;
-  state.startTimer = setTimeout(() => beginConsoleStream(state), 2_000);
+  // Start the stream as soon as the socket is open. Waiting for the optional
+  // "ready" packet added up to two seconds of delay to the first chat line.
+  beginConsoleStream(state);
+  state.startTimer = setTimeout(() => {
+    if (!state.streamReady) beginConsoleStream(state, true);
+  }, 2_000);
   state.startTimer.unref?.();
   startConsoleKeepalive(state);
 }
@@ -2331,17 +2463,12 @@ function handleConsoleMessage(state, raw) {
   if (!chat) return;
   const key = chat.player + '\u0000' + chat.message;
   const now = Date.now();
-  if (state.recent.has(key) && now - state.recent.get(key) < 4_000) return;
+  // Only drop an identical packet that arrives almost instantly twice. A real
+  // player spamming the same message must still reach Discord.
+  if (state.recent.has(key) && now - state.recent.get(key) < CONSOLE_DUPLICATE_WINDOW_MS) return;
   state.recent.set(key, now);
-  while (state.recent.size > 24) state.recent.delete(state.recent.keys().next().value);
-  // If Discord is slow or rate-limited, do not let an unbounded chat backlog
-  // build up in memory. Dropping excess lines is preferable to growing forever.
-  if (state.queued >= 40) return;
-  state.queued += 1;
-  state.queue = state.queue
-    .then(() => relayConsoleChat(state.link, chat))
-    .catch((err) => console.warn('[console] could not forward chat: ' + err.message))
-    .finally(() => { state.queued = Math.max(0, state.queued - 1); });
+  while (state.recent.size > 32) state.recent.delete(state.recent.keys().next().value);
+  queueConsoleChat(state, chat);
 }
 
 function handleConsoleError(state, message) {
@@ -2469,8 +2596,10 @@ function syncConsoleForLink(link, attempt = 0) {
     connectTimer: null,
     keepaliveTimer: null,
     reconnectTimer: null,
+    batchTimer: null,
+    batchStartedAt: 0,
+    pendingChats: [],
     queue: Promise.resolve(),
-    queued: 0,
     recent: new Map(),
   };
   consoleStreams.set(link.id, state);
@@ -2490,10 +2619,13 @@ function stopConsoleForLink(linkId) {
   if (state.connectTimer) clearTimeout(state.connectTimer);
   if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
   if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  if (state.batchTimer) clearTimeout(state.batchTimer);
   state.startTimer = null;
   state.connectTimer = null;
   state.keepaliveTimer = null;
   state.reconnectTimer = null;
+  state.batchTimer = null;
+  state.pendingChats.length = 0;
   state.opened = false;
   consoleStreams.delete(String(linkId));
   try { state.ws?.close(1000, 'live chat stopped'); } catch {}

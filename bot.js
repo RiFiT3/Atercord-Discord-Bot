@@ -1020,24 +1020,53 @@ class AternosClient {
       if (/^(?:ok|success|true)$/i.test(text)) return { kind: 'ok' };
       if (isLoginPage(text)) return { kind: 'fail', code: 'INVALID_SESSION', message: 'Aternos session expired. Re-link your cookie.' };
       if (isChallenge(text)) return { kind: 'fail', code: 'RATE_LIMITED', message: 'Aternos is rate-limiting this host. Try again later.' };
+      const lowerText = text.toLowerCase();
+      const looksHtml = /<\s*(?:!doctype|html|head|body|script|div|span|p|br)\b/i.test(text);
+      const failureWords = /\b(?:fail(?:ed|ure)?|error|unable|cannot|can't|invalid|denied|reject(?:ed)?|expired)\b/;
+      if (!looksHtml && text.length <= 500 && !failureWords.test(lowerText)) {
+        if (/\balready\b/.test(lowerText) && /(?:running|started|online|starting|loading|queue)/.test(lowerText)) {
+          return { kind: 'ok', message: text.slice(0, 300) };
+        }
+        if (action === 'start' && /\b(?:queue|queued|waiting|preparing|starting|loading|restarting)\b/.test(lowerText)) {
+          return { kind: 'ok', message: text.slice(0, 300) };
+        }
+      }
+      // Aternos sometimes answers an expired AJAX token with a short HTML/plain
+      // error page instead of JSON. Treat that as a retryable token failure.
+      if (/\b(?:invalid|expired|missing|bad)\b[^.]{0,30}\btoken\b|\btoken\b[^.]{0,30}\b(?:invalid|expired|missing|bad)\b/i.test(text)) {
+        return { kind: 'token', message: text.slice(0, 300) };
+      }
       return { kind: 'fail', message: 'Aternos returned an unexpected response.' };
     }
-    if (data.success === true) return { kind: 'ok', data };
-    const status = String(data?.data?.status || data?.status || data?.error || data?.message || '').toLowerCase();
-    const message = data?.data?.message || data?.message || data?.error || status || 'Aternos rejected the action.';
+    if (data.success === true || data.success === 1 || String(data.success).toLowerCase() === 'true') return { kind: 'ok', data };
+    const status = String(
+      data?.data?.status || data?.data?.error || data?.status || data?.error?.code || data?.error || data?.message || ''
+    ).toLowerCase();
+    const message = data?.data?.message || data?.data?.error || data?.message || data?.error?.message || data?.error || status || 'Aternos rejected the action.';
+    const combined = `${status} ${message}`.toLowerCase();
     if (['ok', 'success', 'already', 'prepared'].includes(status) || status.includes('inline') || status.includes('already') || status.includes('prepared')) return { kind: 'ok', data, message };
-    if (action === 'restart' && /\b(?:restarting|restarted)\b/.test(`${status} ${message}`.toLowerCase())) return { kind: 'ok', data, message };
+    // Some Aternos versions put the useful state only in the message (for
+    // example error:"start_failed", message:"Server is already running").
+    if (/\balready\b/.test(combined) && /\b(?:running|started|online|starting|loading|queue)\b/.test(combined)) return { kind: 'ok', data, message };
+    // A start request that lands while the server is transitioning is not a
+    // command failure. It is already doing what /start asked for.
+    if (action === 'start'
+      && !/\b(?:fail(?:ed|ure)?|error|unable|cannot|can't|invalid|denied|reject(?:ed)?|not)\b/.test(combined)
+      && /\b(?:queue|queued|waiting|preparing|starting|started|loading|online|restarting)\b/.test(combined)) return { kind: 'ok', data, message };
+    if (action === 'restart'
+      && !/\b(?:fail(?:ed|ure)?|error|unable|cannot|can't|invalid|denied|reject(?:ed)?|not)\b/.test(combined)
+      && /\b(?:restarting|restarted)\b/.test(combined)) return { kind: 'ok', data, message };
     // Stopping an already-stopped server is a success, not an Aternos error.
-    if (action === 'stop' && /\b(?:not running|not started|not online|already (?:stopped|stopping|offline)|stopping|stopped|offline)\b/.test(`${status} ${message}`.toLowerCase())) {
+    if (action === 'stop' && /\b(?:not running|not started|not online|already (?:stopped|stopping|offline)|stopping|stopped|offline)\b/.test(combined)) {
       return { kind: 'ok', data, message };
     }
     // If Aternos rejects a cached token, re-run the action with a fresh page
     // token instead of showing a confusing failure.
-    if (/\b(?:invalid|expired|missing|bad)\b[^.]{0,30}\btoken\b|\btoken\b[^.]{0,30}\b(?:invalid|expired|missing|bad)\b/.test(`${status} ${message}`.toLowerCase())) {
+    if (/\b(?:invalid|expired|missing|bad)\b[^.]{0,30}\btoken\b|\btoken\b[^.]{0,30}\b(?:invalid|expired|missing|bad)\b/.test(combined)) {
       return { kind: 'token', data, message };
     }
     if (status.includes('update') || status.includes('version')) return { kind: 'update', data, message };
-    if (status.includes('eula')) return { kind: 'eula', data, message };
+    if (status.includes('eula') || /\beula\b/.test(combined)) return { kind: 'eula', data, message };
     if (['ad', 'ads', 'adblock', 'video', 'confirm', 'wait', 'waiting', 'queue_confirm', 'reward', 'popup', 'advertisement'].includes(status) || /\b(ad|confirm|wait|queue|reward|popup|video)\b/.test(status)) return { kind: 'confirm', data, message };
     return { kind: 'fail', data, message };
   }
@@ -1099,18 +1128,33 @@ class AternosClient {
 
   async runAction(creds, action) {
     return this.withLock(`action:${normalizeSession(creds.sessionCookie)}`, async () => {
-      const before = await this.fetchPage(creds).catch(() => null);
+      let before = await this.fetchPage(creds).catch(() => null);
       let note = '';
-      if (before) {
-        const status = before.state.status;
-        if (action === 'start' && status === 'online') return { success: true, message: 'already-online', state: before.state };
-        if (action === 'start' && ['starting', 'loading', 'preparing', 'queue'].includes(status)) return { success: true, message: 'already-starting', state: before.state };
-        if (action === 'stop' && (status === 'offline' || status === 'crashed')) return { success: true, message: 'already-offline', state: before.state };
-        if (['starting', 'loading', 'preparing', 'queue'].includes(status)) note = 'starting';
+      let status = before?.state?.status || 'unknown';
+      if (action === 'start' && (status === 'stopping' || status === 'saving')) {
+        // Sending /start while Aternos is still shutting the previous instance
+        // down is rejected. Wait for it to actually go offline, then start.
+        note = 'waiting-for-stop';
+        const offline = await this.waitForOffline(creds, 30_000).catch(() => false);
+        if (!offline) {
+          return {
+            success: false,
+            code: 'STILL_STOPPING',
+            message: 'The server is still ' + status + '. Wait for it to finish, then run `/start` again.',
+          };
+        }
+        before = await this.fetchPage(creds).catch(() => before);
+        status = before?.state?.status || 'unknown';
       }
+      if (action === 'start' && status === 'online') return { success: true, message: 'already-online', state: before.state };
+      if (action === 'start' && ['starting', 'loading', 'preparing', 'queue', 'restarting'].includes(status)) return { success: true, message: 'already-starting', state: before.state };
+      if (action === 'stop' && (status === 'offline' || status === 'crashed')) return { success: true, message: 'already-offline', state: before.state };
+      if (['starting', 'loading', 'preparing', 'queue', 'restarting'].includes(status)) note = 'starting';
       let result = await this.rawAction(creds, action, {}, before?.token || '');
-      // A 2xx with no JSON body is still an accepted stop/restart request.
-      if (['stop', 'restart'].includes(action) && !String(result.raw || '').trim() && result.status >= 200 && result.status < 300) {
+      // A 2xx with no JSON body is still an accepted action. Some Aternos
+      // endpoints (including start behind certain proxies) return an empty
+      // body instead of {"success":true}.
+      if (!String(result.raw || '').trim() && result.status >= 200 && result.status < 300) {
         return { success: true, message: '', note, state: before?.state };
       }
       let parsed = this.classifyResponse(result.raw, action);
@@ -1123,6 +1167,9 @@ class AternosClient {
           result = await this.rawAction(creds, action, { dismissUpdate: 'true' });
           parsed = this.classifyResponse(result.raw, action);
         } else if (parsed.kind === 'eula') {
+          // Aternos' current endpoint is /ajax/server/accept-eula. Keep the
+          // older aliases as fallbacks for hosts that still use them.
+          await this.rawAction(creds, 'accept-eula', {}).catch(() => null);
           await request('https://aternos.org/ajax/eula?accept=true&eula=true', this.cookiesFor(creds, generateSec()), { 'X-Requested-With': 'XMLHttpRequest', 'Referer': 'https://aternos.org/server/' }, 7000).catch(() => null);
           await request('https://aternos.org/ajax/server/eula?accept=true&eula=true', this.cookiesFor(creds, generateSec()), { 'X-Requested-With': 'XMLHttpRequest', 'Referer': 'https://aternos.org/server/' }, 7000).catch(() => null);
           result = await this.rawAction(creds, action, { acceptEula: 'true', 'accept-eula': 'true' });
@@ -1136,7 +1183,32 @@ class AternosClient {
         } else break;
       }
       if (parsed.kind === 'ok') return { success: true, message: parsed.message || '', note, state: before?.state };
-      return { success: false, message: parsed.message || 'Aternos rejected the command.', code: parsed.code };
+      // Aternos occasionally returns a stale rejection while the server is
+      // already starting (or queued). Verify the real page state before
+      // showing a false "command rejected" error to the user.
+      let after = await this.fetchPage(creds).catch(() => null);
+      let afterStatus = after?.state?.status || '';
+      const stateReached = (value) => action === 'stop'
+        ? ['offline', 'crashed', 'stopping', 'saving'].includes(value)
+        : action === 'restart'
+          ? ['starting', 'loading', 'preparing', 'queue', 'restarting', 'stopping', 'saving'].includes(value)
+          : ['online', 'starting', 'loading', 'preparing', 'queue', 'restarting'].includes(value);
+      let reached = stateReached(afterStatus);
+      // Aternos can take a moment to update lastStatus after accepting a start.
+      // Check once more before telling the user the command was rejected.
+      if (!reached && action === 'start') {
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        after = await this.fetchPage(creds).catch(() => after);
+        afterStatus = after?.state?.status || '';
+        reached = stateReached(afterStatus);
+      }
+      if (reached) {
+        const message = action === 'start'
+          ? (afterStatus === 'online' ? 'already-online' : afterStatus === 'queue' ? 'queued' : 'already-starting')
+          : '';
+        return { success: true, message, note, state: after.state };
+      }
+      return { success: false, message: actionFailureMessage(action, parsed), code: parsed.code };
     });
   }
 
@@ -1173,6 +1245,25 @@ class AternosClient {
     if (started?.success) return { success: true, message: '' };
     return { success: false, message: direct.message || stopped?.message || 'Restart failed.' };
   }
+}
+
+function actionFailureMessage(action, parsed) {
+  const text = String(parsed?.message || '').trim();
+  const code = String(parsed?.code || '').toLowerCase();
+  const combined = (code + ' ' + text).toLowerCase();
+  if (code === 'size' || /^size\b/i.test(text) || /storage.*(?:limit|full)|size limit|4\s*gb/i.test(combined)) {
+    return 'Aternos says this server has reached its storage limit. Delete some files or worlds in Aternos, then try again.';
+  }
+  if (code === 'file' || /^file\b/i.test(text) || /file server is unavailable/i.test(combined)) {
+    return 'Aternos cannot access the server files right now. Check status.aternos.org or try again later.';
+  }
+  if (code === 'wrongversion' || /^wrongversion\b/i.test(text) || /incorrect software version|wrong version/i.test(combined)) {
+    return 'Aternos says the installed software version is unavailable. Change the server software/version in Aternos, then try again.';
+  }
+  if (code === 'eula' || /^eula\b/i.test(text) || /\beula\b/i.test(combined)) {
+    return 'Aternos requires the Minecraft EULA to be accepted. Open the Aternos server page, accept it, then run the command again.';
+  }
+  return text || ('Aternos rejected the ' + action + ' request. Open Aternos to check the server log.');
 }
 
 const aternos = new AternosClient();
@@ -2487,8 +2578,18 @@ const CONSOLE_RETRY_MAX_MS = 60_000;
 // until someone toggled Live chats off and on again.
 const CONSOLE_MAX_RETRIES = Infinity;
 const CONSOLE_KEEPALIVE_MS = 49_000;
+// Aternos only exposes the Minecraft console while the server is actually
+// running. Requesting it while the server is offline makes Hermes answer with
+// a disconnected packet; retrying immediately caused the endless
+// disconnected/reconnect loop in the logs.
+const CONSOLE_ACTIVE_STATUSES = new Set(['online', 'starting', 'loading']);
+const CONSOLE_DISCONNECT_RETRY_MS = 15_000;
 const consoleStreams = new Map();
 let activeClient = null;
+
+function isConsoleStatusActive(status) {
+  return CONSOLE_ACTIVE_STATUSES.has(String(status || ''));
+}
 
 function shouldStreamLiveChat(link) {
   if (!link?.guildId || !link?.id || !activeClient) return false;
@@ -2512,6 +2613,13 @@ function beginConsoleStream(state, resend = false) {
   if (!state || state.closed) return;
   if (state.started && !resend) return;
   if (state.ws?.readyState !== 1) return;
+  // Hermes expects its ready packet before a stream request. If the server
+  // status arrives first, remember the request and send it from the ready
+  // handler instead of closing the socket with an early start.
+  if (!state.gatewayReady) {
+    state.pendingStreamStart = true;
+    return;
+  }
   const firstStart = !state.started;
   state.started = true;
   try {
@@ -2521,6 +2629,26 @@ function beginConsoleStream(state, resend = false) {
     console.warn('[console] could not start stream for ' + displayAddress(state.link) + ': ' + err.message);
     state.ws.close();
   }
+}
+
+function clearConsoleStreamRetry(state) {
+  if (!state?.streamRetryTimer) return;
+  clearTimeout(state.streamRetryTimer);
+  state.streamRetryTimer = null;
+}
+
+function scheduleConsoleStreamRetry(state, delay = CONSOLE_DISCONNECT_RETRY_MS) {
+  if (!state || state.closed || state.streamReady || state.streamRetryTimer) return;
+  state.streamRetryTimer = setTimeout(() => {
+    state.streamRetryTimer = null;
+    if (state.closed || state.streamReady || state.ws?.readyState !== 1) return;
+    // While the server is stopped, asking for its console only makes Hermes
+    // send another disconnected packet. The status stream will wake us when
+    // the server starts again.
+    if (state.statusKnown && !isConsoleStatusActive(state.serverStatus)) return;
+    beginConsoleStream(state, true);
+  }, delay);
+  state.streamRetryTimer.unref?.();
 }
 
 function parsePlayerChat(line) {
@@ -2751,15 +2879,21 @@ function handleConsoleOpen(state) {
   }
   state.opened = true;
   state.openedAt = Date.now();
+  state.gatewayReady = false;
+  state.statusKnown = false;
+  state.serverStatus = 'unknown';
+  state.pendingStreamStart = false;
   if (state.connectTimer) clearTimeout(state.connectTimer);
   state.connectTimer = null;
-  // Aternos expects the console "start" request after its "ready" packet.
-  // Sending it too early makes some gateways close the socket, which caused
-  // reconnect loops. The ready handler starts immediately; this timer is only
-  // a fallback for gateways that never send ready.
+  // Aternos pushes a status packet on this socket by default. Wait for it so
+  // an offline server never gets a console request, but keep a short fallback
+  // for gateways that delay the first status update.
   state.startTimer = setTimeout(() => {
-    if (!state.streamReady) beginConsoleStream(state);
-  }, 2_000);
+    if (state.closed || state.streamReady) return;
+    if (!state.statusKnown || isConsoleStatusActive(state.serverStatus)) {
+      beginConsoleStream(state, true);
+    }
+  }, 3_000);
   state.startTimer.unref?.();
   startConsoleKeepalive(state);
 }
@@ -2769,59 +2903,113 @@ function handleConsoleMessage(state, raw) {
   let packet;
   try { packet = JSON.parse(String(raw)); } catch { return; }
   if (!packet || typeof packet !== 'object') return;
+  // Hermes sends server status updates on every socket by default. Use them
+  // as the source of truth for whether a console can exist: while the server
+  // is stopped, a console request only produces a disconnected packet.
+  if (packet.type === 'status') {
+    let info = packet.message;
+    if (typeof info === 'string') {
+      try { info = JSON.parse(info); } catch { return; }
+    }
+    if (!info || typeof info !== 'object') return;
+    const mapped = mapStatus(info);
+    state.statusKnown = true;
+    state.serverStatus = mapped.status;
+    if (state.startTimer) clearTimeout(state.startTimer);
+    state.startTimer = null;
+    clearConsoleStreamRetry(state);
+    if (isConsoleStatusActive(mapped.status)) {
+      state.attempt = 0;
+      state.reloads = 0;
+      if (!state.streamReady) beginConsoleStream(state, true);
+    } else {
+      // The console stream does not exist while the server is offline, queued,
+      // preparing, stopping, or saving. Keep the socket open for the next
+      // status packet instead of reconnecting every few seconds.
+      state.streamReady = false;
+      state.pendingStreamStart = false;
+    }
+    return;
+  }
   if (packet.type === 'reload') {
     // Aternos sends this when the server page changed (start, stop, restart)
     // or the console session ended. It is not proof that the saved Aternos
-    // session is invalid, so reconnect instead of killing live chat until
-    // someone toggles the setting off and on again.
-    // The socket itself may still be usable; reopen the console stream first
-    // and only cycle the socket if that does not bring it back.
+    // session is invalid, so keep the socket and wait for the new status.
     state.streamReady = false;
+    state.pendingStreamStart = false;
     state.reloads = (state.reloads || 0) + 1;
-    console.warn('[console] Aternos asked for a reload for ' + displayAddress(state.link) + '; restarting the console stream.');
-    if (state.reloads <= 2 && state.ws?.readyState === 1) {
-      beginConsoleStream(state, true);
-      return;
+    const now = Date.now();
+    if (now - Number(state.lastConsoleCloseLogAt || 0) > 60_000) {
+      state.lastConsoleCloseLogAt = now;
+      console.warn('[console] Aternos reloaded the console for ' + displayAddress(state.link) + '; waiting for it to be ready.');
     }
-    try { state.ws?.close(1000, 'console reload'); } catch {}
-    scheduleConsoleReconnect(state);
+    scheduleConsoleStreamRetry(state);
     return;
   }
   if (packet.type === 'disconnected') {
-    // Aternos keeps the WebSocket open when the Minecraft server stops or
-    // restarts, but the console stream is gone. Without this the bot looked
-    // connected forever and live chat silently died after /restart. Ask for
-    // the stream again; a fresh socket is only opened if that keeps failing.
+    // The Minecraft server stopped or restarted. Do not immediately request
+    // the stream again: Hermes answers that with another disconnected packet
+    // until the server is actually running. The status stream wakes us up.
     state.streamReady = false;
-    state.reloads = (state.reloads || 0) + 1;
-    console.warn('[console] Aternos closed the server console for ' + displayAddress(state.link) + '; restarting the console stream.');
-    if (state.reloads > 2 || state.ws?.readyState !== 1) {
-      try { state.ws?.close(1000, 'server console disconnected'); } catch {}
-      scheduleConsoleReconnect(state);
-      return;
+    state.pendingStreamStart = false;
+    if (state.startTimer) clearTimeout(state.startTimer);
+    state.startTimer = null;
+    const wasActive = isConsoleStatusActive(state.serverStatus);
+    // If the last known state was active, this may be a transient console
+    // close while the server is still running. Let the delayed retry recover
+    // it. If the server was already offline/stopping, remember that and wait
+    // for the next status packet instead of probing a dead console.
+    if (packet.data === 'server' && !wasActive) {
+      state.serverStatus = 'offline';
+      state.statusKnown = true;
     }
-    beginConsoleStream(state, true);
+    const now = Date.now();
+    // Closing the console as part of a normal stop/restart is expected and
+    // must not fill the logs. Only report a close that interrupts an online
+    // stream, at most once a minute.
+    if (wasActive && now - Number(state.lastConsoleCloseLogAt || 0) > 60_000) {
+      state.lastConsoleCloseLogAt = now;
+      console.warn('[console] Aternos closed the server console for ' + displayAddress(state.link) + '; retrying when the server is ready.');
+    }
+    scheduleConsoleStreamRetry(state);
     return;
   }
   if (packet.type === 'ready') {
-    if (state.startTimer) clearTimeout(state.startTimer);
-    state.startTimer = null;
-    // If the fallback timer already sent start, send once more now that
-    // Aternos says this socket is ready. A duplicate start is harmless.
-    beginConsoleStream(state, !state.streamReady);
+    state.gatewayReady = true;
+    const active = state.statusKnown && isConsoleStatusActive(state.serverStatus);
+    if (!state.streamReady && (state.pendingStreamStart || active)) {
+      if (state.startTimer) clearTimeout(state.startTimer);
+      state.startTimer = null;
+      state.pendingStreamStart = false;
+      beginConsoleStream(state, true);
+    } else if (state.statusKnown) {
+      // Offline/queue/preparing: the status handler deliberately skipped the
+      // console request. Leave it skipped.
+      if (state.startTimer) clearTimeout(state.startTimer);
+      state.startTimer = null;
+      state.pendingStreamStart = false;
+    }
     return;
   }
   if (packet.type === 'connected') {
     // Some gateway versions omit the console "started" packet, so treat a
     // connected console as ready as soon as it arrives.
     state.streamReady = true;
+    state.pendingStreamStart = false;
     state.attempt = 0;
+    if (state.startTimer) clearTimeout(state.startTimer);
+    state.startTimer = null;
+    clearConsoleStreamRetry(state);
     return;
   }
   if (packet.type === 'started' && (!packet.stream || packet.stream === 'console')) {
     state.streamReady = true;
+    state.pendingStreamStart = false;
     state.attempt = 0;
     state.reloads = 0;
+    if (state.startTimer) clearTimeout(state.startTimer);
+    state.startTimer = null;
+    clearConsoleStreamRetry(state);
     return;
   }
   // Aternos normally tags console lines with stream: "console", but tolerate
@@ -2861,8 +3049,12 @@ function handleConsoleClose(state, code) {
   state.connectTimer = null;
   if (state.startTimer) clearTimeout(state.startTimer);
   state.startTimer = null;
+  clearConsoleStreamRetry(state);
   if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
   state.keepaliveTimer = null;
+  state.streamReady = false;
+  state.gatewayReady = false;
+  state.pendingStreamStart = false;
   state.opened = false;
   if (state.closed) return;
   if (state.fatal || [1008, 4001, 4003, 4401, 4403].includes(Number(code))) {
@@ -2973,14 +3165,20 @@ function syncConsoleForLink(link, attempt = 0) {
     transport: '',
     started: false,
     streamReady: false,
+    gatewayReady: false,
+    statusKnown: false,
+    serverStatus: 'unknown',
+    pendingStreamStart: false,
     opened: false,
     closed: false,
     attempt: Math.max(0, Number(attempt) || 0),
     startTimer: null,
+    streamRetryTimer: null,
     connectTimer: null,
     keepaliveTimer: null,
     reconnectTimer: null,
     batchTimer: null,
+    lastConsoleCloseLogAt: 0,
     batchStartedAt: 0,
     createdAt: Date.now(),
     openedAt: 0,
@@ -3003,6 +3201,7 @@ function stopConsoleForLink(linkId) {
   if (!state) return;
   state.closed = true;
   if (state.startTimer) clearTimeout(state.startTimer);
+  clearConsoleStreamRetry(state);
   if (state.connectTimer) clearTimeout(state.connectTimer);
   if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
   if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
@@ -3047,6 +3246,10 @@ function startConsoleWatchdog() {
         continue;
       }
       if (state.closed || state.streamReady) continue;
+      // Do not probe a stopped/queued server for its console. Hermes only
+      // creates a console stream while the server is running; the status
+      // handler starts it when the server comes back.
+      if (state.statusKnown && !isConsoleStatusActive(state.serverStatus)) continue;
       const openedAt = Number(state.openedAt) || Number(state.createdAt) || 0;
       const age = openedAt ? Date.now() - openedAt : 0;
       if (age < 60_000) continue;

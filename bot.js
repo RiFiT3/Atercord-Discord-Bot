@@ -22,11 +22,14 @@ import zlib from 'node:zlib';
 import {
   Client, GatewayIntentBits, SlashCommandBuilder, EmbedBuilder,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder,
-  StringSelectMenuOptionBuilder, MessageFlags, Options,
+  StringSelectMenuOptionBuilder, ChannelSelectMenuBuilder, ChannelType,
+  PermissionFlagsBits, MessageFlags, Options,
 } from 'discord.js';
+import WebSocket from 'ws';
 import net from 'node:net';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -1241,7 +1244,7 @@ async function pingMinecraftServer(address, options = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// In-memory storage (this edition has no database and no files)
+// In-memory server links (this edition has no database)
 // ---------------------------------------------------------------------------
 const links = new Map();
 const userLinkIds = new Map();
@@ -1288,13 +1291,18 @@ function saveLink(user, server, session) {
     port: server.port || '',
     createdAt: Date.now(),
   };
-  if (old && old.id !== link.id) {
-    links.delete(old.id);
-    statusCache.delete(old.id);
+  if (old) {
+    stopConsoleForLink(old.id);
+    cancelStartNotification(old.id);
+    if (old.id !== link.id) {
+      links.delete(old.id);
+      statusCache.delete(old.id);
+    }
   }
   links.set(link.id, link);
   userLinkIds.set(String(user.discordId), link.id);
   invalidateStatus(link.id);
+  syncConsoleForLink(link);
   return { link, replaced: Boolean(old && !sameAddress) };
 }
 
@@ -1304,12 +1312,87 @@ function removeLink(discordId) {
   links.delete(old.id);
   userLinkIds.delete(String(discordId));
   invalidateStatus(old.id);
+  stopConsoleForLink(old.id);
+  cancelStartNotification(old.id);
   return true;
 }
 
 function displayAddress(link) {
   return formatAddress(link?.serverAddress, link?.displayAddress || '');
 }
+
+// ---------------------------------------------------------------------------
+// Per-guild settings
+// ---------------------------------------------------------------------------
+// The public edition has no database. Keep the tiny settings document on disk
+// so channel choices and toggles survive normal bot restarts.
+const SETTINGS_FILE = process.env.SETTINGS_FILE || path.join(process.cwd(), 'atercord-settings.json');
+const DEFAULT_GUILD_SETTINGS = Object.freeze({
+  liveChatChannelId: '',
+  playerHeads: true,
+  autoStatus: false,
+});
+const guildSettings = new Map();
+
+function normalizeGuildSettings(raw = {}) {
+  const channel = typeof raw.liveChatChannelId === 'string' ? raw.liveChatChannelId.trim() : '';
+  return {
+    liveChatChannelId: /^\d{15,22}$/.test(channel) ? channel : '',
+    playerHeads: raw.playerHeads !== false,
+    autoStatus: raw.autoStatus === true,
+  };
+}
+
+function readSettingsFile() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+    const source = parsed && typeof parsed === 'object' && parsed.guilds && typeof parsed.guilds === 'object'
+      ? parsed.guilds
+      : parsed;
+    for (const [guildId, value] of Object.entries(source || {})) {
+      if (/^\d{15,22}$/.test(String(guildId)) && value && typeof value === 'object') {
+        guildSettings.set(String(guildId), normalizeGuildSettings(value));
+      }
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') console.warn(`[settings] could not read ${SETTINGS_FILE}: ${err.message}`);
+  }
+}
+
+let settingsWriteWarned = false;
+function saveSettingsFile() {
+  const temporary = `${SETTINGS_FILE}.${process.pid}.tmp`;
+  try {
+    const payload = {
+      savedAt: Date.now(),
+      guilds: Object.fromEntries(guildSettings.entries()),
+    };
+    fs.writeFileSync(temporary, JSON.stringify(payload, null, 2), { mode: 0o600 });
+    fs.renameSync(temporary, SETTINGS_FILE);
+  } catch (err) {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+    if (!settingsWriteWarned) {
+      settingsWriteWarned = true;
+      console.warn(`[settings] could not write ${SETTINGS_FILE}: ${err.message}`);
+    }
+  }
+}
+
+function getGuildSettings(guildId) {
+  if (!guildId) return { ...DEFAULT_GUILD_SETTINGS };
+  const key = String(guildId);
+  if (!guildSettings.has(key)) guildSettings.set(key, { ...DEFAULT_GUILD_SETTINGS });
+  return guildSettings.get(key);
+}
+
+function updateGuildSettings(guildId, patch) {
+  const next = { ...getGuildSettings(guildId), ...patch };
+  guildSettings.set(String(guildId), normalizeGuildSettings(next));
+  saveSettingsFile();
+  return getGuildSettings(guildId);
+}
+
+readSettingsFile();
 
 function copyAddress(link, status = {}) {
   const address = displayAddress(link);
@@ -1532,7 +1615,7 @@ function statusLabel(status, raw) {
   return `🔴 ${raw || 'Offline'}`;
 }
 
-function statusEmbed(link, status, guildId = null) {
+function statusEmbed(link, status, guildId = null, showHeads = true) {
   const address = displayAddress(link);
   const editionLine = editionAddress(address, { ...link, ...status });
   const statusLine = status.online
@@ -1552,7 +1635,7 @@ function statusEmbed(link, status, guildId = null) {
   if (software || version) embed.addFields({ name: 'Software', value: `${software || 'Java'} ${version}`.trim(), inline: true });
   if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
   if (status.online && status.players?.list?.length) {
-    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list, guildId).join('\n').slice(0, 1000) });
+    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list, guildId, showHeads).join('\n').slice(0, 1000) });
   }
   if (status.motd) embed.addFields({ name: 'MOTD', value: status.motd.slice(0, 1000) });
   embed.setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` });
@@ -1880,10 +1963,505 @@ async function downloadHead(name) {
   return null;
 }
 
+
+// ---------------------------------------------------------------------------
+// /settings panel
+// ---------------------------------------------------------------------------
+function canManageGuild(interaction) {
+  const permissions = interaction?.memberPermissions;
+  return Boolean(permissions?.has?.(PermissionFlagsBits.ManageGuild)
+    || permissions?.has?.(PermissionFlagsBits.Administrator));
+}
+
+function interactionGuildName(guildId) {
+  const guild = activeClient?.guilds?.cache?.get?.(String(guildId));
+  return guild?.name || 'this server';
+}
+
+function settingsEmbed(guildId) {
+  const settings = getGuildSettings(guildId);
+  const channel = settings.liveChatChannelId ? '<#' + settings.liveChatChannelId + '>' : 'Not set';
+  const heads = settings.playerHeads ? 'On' : 'Off';
+  const auto = settings.autoStatus ? 'On' : 'Off';
+  const warning = settings.autoStatus && !settings.liveChatChannelId
+    ? '\n\n⚠️ Auto status needs a live chat channel. Choose one with **Live chats**.'
+    : '';
+  return new EmbedBuilder()
+    .setColor(0x6366f1)
+    .setTitle('Atercord Settings')
+    .setDescription('Configure how Atercord posts in **' + interactionGuildName(guildId) + '**.' + warning)
+    .addFields(
+      { name: '💬 Live chats', value: channel + '\nOnly player chat lines from the Aternos console are forwarded.', inline: false },
+      { name: '🧑 Player heads', value: heads + '\n' + (settings.playerHeads ? 'Skin faces are uploaded and shown in chat, /status, and /players.' : 'Skin faces are disabled; commands use plain player names.'), inline: false },
+      { name: '🔔 Auto status', value: auto + '\nPosts a starting notice, then replaces it with an online message and the remaining Aternos time.', inline: false },
+    )
+    .setFooter({ text: 'Server administrators only · Settings persist across restarts' })
+    .setTimestamp();
+}
+
+function settingsComponents(guildId) {
+  const settings = getGuildSettings(guildId);
+  return [new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('settings:live')
+      .setLabel('Live chats')
+      .setEmoji('💬')
+      .setStyle(settings.liveChatChannelId ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('settings:heads')
+      .setLabel('Player heads')
+      .setEmoji('🧑')
+      .setStyle(settings.playerHeads ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('settings:auto')
+      .setLabel('Auto status')
+      .setEmoji('🔔')
+      .setStyle(settings.autoStatus ? ButtonStyle.Success : ButtonStyle.Secondary),
+  )];
+}
+
+function settingsChannelPanel(guildId) {
+  const settings = getGuildSettings(guildId);
+  const select = new ChannelSelectMenuBuilder()
+    .setCustomId('settings:livechannel')
+    .setPlaceholder('Choose the channel for live chats and server alerts')
+    .setChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+    .setMinValues(1)
+    .setMaxValues(1);
+  const selected = settings.liveChatChannelId
+    ? activeClient?.channels?.cache?.get(settings.liveChatChannelId)
+    : null;
+  if (selected && String(selected.guildId) === String(guildId)
+    && [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(selected.type)) {
+    select.setDefaultChannels([selected.id]);
+  }
+  const actions = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('settings:liveoff')
+      .setLabel('Disable live chat')
+      .setEmoji('🔕')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId('settings:back')
+      .setLabel('Back')
+      .setEmoji('↩️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+  return {
+    embeds: [new EmbedBuilder()
+      .setColor(0x6366f1)
+      .setTitle('💬 Live Chat Channel')
+      .setDescription('Pick a text or announcement channel. Only player chat from the Aternos console is posted there.\n\nAuto status messages also use this channel.')],
+    components: [
+      new ActionRowBuilder().addComponents(select),
+      actions,
+    ],
+  };
+}
+
+
+// ---------------------------------------------------------------------------
+// Aternos live console
+// ---------------------------------------------------------------------------
+// Aternos exposes its console over a small WebSocket protocol:
+//   wss://aternos.org/hermes/
+//   {"stream":"console","type":"start"}
+//   {"stream":"console","type":"line","data":"<Player> hello"}
+// The stream is deliberately filtered to player chat only. Joins, leaves,
+// commands, and server log noise never reach Discord.
+const CONSOLE_URL = 'wss://aternos.org/hermes/';
+const CONSOLE_RETRY_BASE_MS = 5_000;
+const CONSOLE_RETRY_MAX_MS = 60_000;
+const CONSOLE_MAX_RETRIES = 8;
+const consoleStreams = new Map();
+let activeClient = null;
+
+function shouldStreamLiveChat(link) {
+  if (!link?.guildId || !link?.id || !activeClient) return false;
+  return Boolean(getGuildSettings(link.guildId).liveChatChannelId);
+}
+
+function beginConsoleStream(state, resend = false) {
+  if (!state || state.closed) return;
+  if (state.started && !resend) return;
+  if (state.ws?.readyState !== WebSocket.OPEN) return;
+  state.started = true;
+  try {
+    state.ws.send(JSON.stringify({ stream: 'console', type: 'start' }));
+    console.log('[console] live chat connected for ' + displayAddress(state.link) + '.');
+  } catch (err) {
+    console.warn('[console] could not start stream for ' + displayAddress(state.link) + ': ' + err.message);
+    state.ws.close();
+  }
+}
+
+function parsePlayerChat(line) {
+  const text = stripMinecraftFormatting(String(line ?? ''))
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .replace(/\r/g, '')
+    .trim();
+  if (!text) return null;
+  // Java names are one word. Bedrock names may contain spaces, so the
+  // pattern accepts them too and rejects the console's own pseudo-names.
+  const match = text.match(/<\s*([A-Za-z0-9_ ]{1,32})\s*>\s*([\s\S]*)$/);
+  if (!match) return null;
+  const player = cleanPlayerName(match[1]);
+  let message = String(match[2] || '').trim();
+  if (!player || /^(server|console)$/i.test(player) || !message || message.startsWith('/')) return null;
+  message = message.replace(/\s+$/, '').slice(0, 1200);
+  return message ? { player, message } : null;
+}
+
+async function relayConsoleChat(link, chat) {
+  if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
+  const settings = getGuildSettings(link.guildId);
+  if (!settings.liveChatChannelId || !activeClient) return;
+  let channel = activeClient.channels.cache.get(settings.liveChatChannelId);
+  if (!channel) channel = await activeClient.channels.fetch(settings.liveChatChannelId).catch(() => null);
+  if (!channel?.isTextBased?.()) return;
+
+  let prefix = '';
+  if (settings.playerHeads) {
+    if (!headEmoji(chat.player, link.guildId)) {
+      await syncHeadEmojis(activeClient, [chat.player], activeClient.token, channel.guild).catch(() => {});
+    }
+    prefix = (headEmoji(chat.player, link.guildId) || '👤') + ' ';
+  }
+  if (getLink(link.id) !== link) return;
+  const latest = getGuildSettings(link.guildId);
+  if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id) return;
+  if (!latest.playerHeads && prefix) prefix = '';
+  const content = (prefix + '**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
+  await channel.send({ content, allowedMentions: { parse: [] } });
+}
+
+function scheduleConsoleReconnect(state) {
+  if (!state || state.closed || state.reconnectTimer) return;
+  if (!shouldStreamLiveChat(state.link) || getLink(state.link.id) !== state.link) {
+    stopConsoleForLink(state.link.id);
+    return;
+  }
+  if (state.attempt >= CONSOLE_MAX_RETRIES) {
+    console.warn('[console] giving up on ' + displayAddress(state.link) + ' after ' + state.attempt + ' retries. Re-select the live chat channel or run /start to retry.');
+    stopConsoleForLink(state.link.id);
+    return;
+  }
+  const delay = Math.min(CONSOLE_RETRY_MAX_MS, CONSOLE_RETRY_BASE_MS * 2 ** Math.min(state.attempt, 4));
+  state.attempt += 1;
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    if (state.closed) return;
+    if (!shouldStreamLiveChat(state.link) || getLink(state.link.id) !== state.link) {
+      stopConsoleForLink(state.link.id);
+      return;
+    }
+    state.closed = true;
+    consoleStreams.delete(state.link.id);
+    syncConsoleForLink(state.link);
+  }, delay);
+  state.reconnectTimer.unref?.();
+  console.warn('[console] disconnected from ' + displayAddress(state.link) + '; retrying in ' + Math.round(delay / 1000) + 's.');
+}
+
+function syncConsoleForLink(link) {
+  if (!link) return;
+  if (!shouldStreamLiveChat(link)) {
+    stopConsoleForLink(link.id);
+    return;
+  }
+  if (consoleStreams.has(link.id)) return;
+
+  const cookies = ['ATERNOS_SESSION=' + link.sessionCookie];
+  if (link.serverCookie) cookies.push('ATERNOS_SERVER=' + link.serverCookie);
+  const state = {
+    link,
+    ws: null,
+    started: false,
+    streamReady: false,
+    closed: false,
+    attempt: 0,
+    startTimer: null,
+    reconnectTimer: null,
+    queue: Promise.resolve(),
+    queued: 0,
+    recent: new Map(),
+  };
+  consoleStreams.set(link.id, state);
+  let ws;
+  try {
+    ws = new WebSocket(CONSOLE_URL, {
+      headers: {
+        Cookie: cookies.join('; '),
+        Origin: 'https://aternos.org',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+      },
+      handshakeTimeout: 15_000,
+      perMessageDeflate: false,
+    });
+  } catch (err) {
+    consoleStreams.delete(link.id);
+    console.warn('[console] could not create socket for ' + displayAddress(link) + ': ' + err.message);
+    return;
+  }
+  state.ws = ws;
+
+  ws.on('open', () => {
+    if (state.closed) {
+      try { ws.close(); } catch {}
+      return;
+    }
+    state.startTimer = setTimeout(() => beginConsoleStream(state), 2_000);
+    state.startTimer.unref?.();
+  });
+
+  ws.on('message', (raw) => {
+    if (state.closed) return;
+    let packet;
+    try { packet = JSON.parse(String(raw)); } catch { return; }
+    if (!packet || typeof packet !== 'object') return;
+    if (packet.type === 'ready') {
+      if (state.startTimer) clearTimeout(state.startTimer);
+      state.startTimer = null;
+      // If the fallback timer already sent start, send once more now that
+      // Aternos says this socket is ready. A duplicate start is harmless.
+      beginConsoleStream(state, !state.streamReady);
+      return;
+    }
+    if (packet.stream === 'console' && packet.type === 'started') {
+      state.streamReady = true;
+      state.attempt = 0;
+      return;
+    }
+    if (packet.stream !== 'console' || packet.type !== 'line') return;
+    // Ignore replays of earlier console output; only new chat after the
+    // stream started belongs in Discord.
+    if (!state.streamReady) return;
+    state.attempt = 0;
+    const chat = parsePlayerChat(packet.data);
+    if (!chat) return;
+    const key = chat.player + '\u0000' + chat.message;
+    const now = Date.now();
+    if (state.recent.has(key) && now - state.recent.get(key) < 4_000) return;
+    state.recent.set(key, now);
+    while (state.recent.size > 24) state.recent.delete(state.recent.keys().next().value);
+    // If Discord is slow or rate-limited, do not let an unbounded chat backlog
+    // build up in memory. Dropping excess lines is preferable to growing forever.
+    if (state.queued >= 40) return;
+    state.queued += 1;
+    state.queue = state.queue
+      .then(() => relayConsoleChat(state.link, chat))
+      .catch((err) => console.warn('[console] could not forward chat: ' + err.message))
+      .finally(() => { state.queued = Math.max(0, state.queued - 1); });
+  });
+
+  ws.on('unexpected-response', (req, res) => {
+    const code = Number(res?.statusCode) || 0;
+    console.warn('[console] handshake rejected for ' + displayAddress(link) + ' (HTTP ' + (code || '?') + ').');
+    if ([401, 403].includes(code)) {
+      state.fatal = true;
+      stopConsoleForLink(state.link.id);
+    } else {
+      scheduleConsoleReconnect(state);
+    }
+    try { res?.resume?.(); } catch {}
+    try { req?.destroy?.(); } catch {}
+  });
+  ws.on('error', (err) => {
+    if (!state.closed) console.warn('[console] socket error for ' + displayAddress(link) + ': ' + err.message);
+  });
+  ws.on('close', (code) => {
+    if (state.startTimer) clearTimeout(state.startTimer);
+    state.startTimer = null;
+    if (state.closed) return;
+    if (state.fatal || [1008, 4001, 4003, 4401, 4403].includes(Number(code))) {
+      stopConsoleForLink(state.link.id);
+      return;
+    }
+    scheduleConsoleReconnect(state);
+  });
+}
+
+function stopConsoleForLink(linkId) {
+  const state = consoleStreams.get(String(linkId));
+  if (!state) return;
+  state.closed = true;
+  if (state.startTimer) clearTimeout(state.startTimer);
+  if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+  consoleStreams.delete(String(linkId));
+  try { state.ws?.close(1000, 'live chat stopped'); } catch {}
+}
+
+function syncConsolesForGuild(guildId) {
+  if (!guildId) return;
+  for (const link of links.values()) {
+    if (String(link.guildId) === String(guildId)) syncConsoleForLink(link);
+  }
+}
+
+function stopAllConsoles() {
+  for (const linkId of [...consoleStreams.keys()]) stopConsoleForLink(linkId);
+}
+
+
+// ---------------------------------------------------------------------------
+// Automatic start notifications
+// ---------------------------------------------------------------------------
+const startNotifications = new Map();
+const NOTIFY_POLL_MS = 8_000;
+const NOTIFY_TIMEOUT_MS = 15 * 60_000;
+
+function formatCountdown(seconds) {
+  const total = Number(seconds);
+  if (!Number.isFinite(total) || total <= 0) return '';
+  const whole = Math.floor(total);
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const secs = whole % 60;
+  if (hours) return hours + 'h ' + minutes + 'm';
+  if (minutes) return minutes + 'm ' + secs + 's';
+  return secs + 's';
+}
+
+async function notificationChannel(link) {
+  const settings = getGuildSettings(link.guildId);
+  if (!settings.autoStatus || !settings.liveChatChannelId || !activeClient) return null;
+  let channel = activeClient.channels.cache.get(settings.liveChatChannelId);
+  if (!channel) channel = await activeClient.channels.fetch(settings.liveChatChannelId).catch(() => null);
+  return channel?.isTextBased?.() ? channel : null;
+}
+
+function cancelStartNotification(linkId) {
+  const job = startNotifications.get(String(linkId));
+  if (!job) return;
+  if (job.timeout) clearTimeout(job.timeout);
+  if (job.interval) clearInterval(job.interval);
+  startNotifications.delete(String(linkId));
+  if (job.startingMessage) job.startingMessage.delete().catch(() => {});
+}
+
+function cancelStartNotificationsForGuild(guildId) {
+  for (const linkId of [...startNotifications.keys()]) {
+    const link = getLink(linkId);
+    if (!link || String(link.guildId) === String(guildId)) cancelStartNotification(linkId);
+  }
+}
+
+async function startStatusNotification(link, userId) {
+  if (!link?.guildId || !userId) return;
+  const settings = getGuildSettings(link.guildId);
+  if (!settings.autoStatus || !settings.liveChatChannelId || !activeClient) return;
+
+  // Register the job before the first await so /stop, /unlink, or a settings
+  // change can cancel it while the channel or notice is still being fetched.
+  cancelStartNotification(link.id);
+  const job = {
+    linkId: link.id,
+    channelId: settings.liveChatChannelId,
+    userId,
+    startingMessage: null,
+    startedAt: Date.now(),
+    timeout: null,
+    interval: null,
+    busy: false,
+  };
+  startNotifications.set(String(link.id), job);
+
+  const channel = await notificationChannel(link).catch(() => null);
+  const stillWanted = () => startNotifications.get(String(link.id)) === job;
+  if (!channel || !stillWanted()) {
+    if (stillWanted()) startNotifications.delete(String(link.id));
+    return;
+  }
+  const current = getGuildSettings(link.guildId);
+  if (!current.autoStatus || current.liveChatChannelId !== job.channelId) {
+    startNotifications.delete(String(link.id));
+    return;
+  }
+
+  const address = displayAddress(link);
+  let startingMessage;
+  try {
+    startingMessage = await channel.send({
+      content: '⏳ <@' + userId + '> is starting **' + address + '**. I will replace this with the join address once it is online.',
+      allowedMentions: { users: [userId] },
+    });
+  } catch (err) {
+    if (stillWanted()) startNotifications.delete(String(link.id));
+    console.warn('[console] could not post starting notice: ' + err.message);
+    return;
+  }
+  if (!stillWanted()) {
+    await startingMessage.delete().catch(() => {});
+    return;
+  }
+  job.startingMessage = startingMessage;
+  job.startedAt = Date.now();
+
+  const finish = async ({ deleteStarting = false } = {}) => {
+    if (startNotifications.get(String(link.id)) !== job) return false;
+    startNotifications.delete(String(link.id));
+    if (job.timeout) clearTimeout(job.timeout);
+    if (job.interval) clearInterval(job.interval);
+    if (deleteStarting) await job.startingMessage?.delete().catch(() => {});
+    return true;
+  };
+
+  const tick = async () => {
+    if (job.busy || startNotifications.get(String(link.id)) !== job) return;
+    job.busy = true;
+    try {
+      const now = getGuildSettings(link.guildId);
+      if (!now.autoStatus || now.liveChatChannelId !== job.channelId) {
+        await finish({ deleteStarting: true });
+        return;
+      }
+      if (Date.now() - job.startedAt > NOTIFY_TIMEOUT_MS) {
+        await finish({ deleteStarting: true });
+        return;
+      }
+      const status = await getLinkStatus(link, { force: true }).catch(() => null);
+      if (!status) return;
+      // The channel or toggle may have changed while the status request was in flight.
+      const latest = getGuildSettings(link.guildId);
+      if (!latest.autoStatus || latest.liveChatChannelId !== job.channelId) {
+        await finish({ deleteStarting: true });
+        return;
+      }
+      if (status.online) {
+        const stillCurrent = await finish({ deleteStarting: true });
+        if (!stillCurrent) return;
+        const left = formatCountdown(status.countdown);
+        const edition = editionEmojiMarkup(serverEdition({ ...link, ...status }));
+        await channel.send({
+          content: '<@' + job.userId + '> server ' + edition + ' **' + address + '** is online — join now!' + (left ? ' ⏳ ' + left + ' left' : ''),
+          allowedMentions: { users: [job.userId] },
+        }).catch((err) => console.warn('[console] could not post online notice: ' + err.message));
+      } else if (status.errorCode === 'INVALID_SESSION') {
+        await finish({ deleteStarting: true });
+      }
+    } finally {
+      job.busy = false;
+    }
+  };
+
+  job.timeout = setTimeout(() => {
+    finish({ deleteStarting: true }).catch(() => {});
+  }, NOTIFY_TIMEOUT_MS);
+  job.timeout.unref?.();
+  job.interval = setInterval(() => { tick().catch(() => {}); }, NOTIFY_POLL_MS);
+  job.interval.unref?.();
+  setTimeout(() => { tick().catch(() => {}); }, 5_000).unref?.();
+}
+
 // Player names on one line each, with the face emoji in front of the name.
-function playerLines(names, guildId = null) {
+function playerLines(names, guildId = null, showHeads = true) {
   const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
-  return unique.map((name) => (headEmoji(name, guildId) ? `${headEmoji(name, guildId)} ${name}` : `👤 ${name}`));
+  return unique.map((name) => {
+    if (!showHeads) return name;
+    const head = headEmoji(name, guildId);
+    return head ? `${head} ${name}` : `👤 ${name}`;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1899,6 +2477,7 @@ const commands = [
   new SlashCommandBuilder().setName('restart').setDescription('Restart your linked Aternos server'),
   new SlashCommandBuilder().setName('status').setDescription('Show the real status of your linked server'),
   new SlashCommandBuilder().setName('players').setDescription('Show players currently on your server'),
+  new SlashCommandBuilder().setName('settings').setDescription('Configure live chat, player heads, and automatic status alerts').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName('unlink').setDescription('Remove your linked server and stored session'),
   new SlashCommandBuilder().setName('help').setDescription('Show the bot\'s commands and setup help'),
 ].map((command) => command.toJSON());
@@ -2111,6 +2690,7 @@ class BotManager {
   async start() {
     const client = new Client(CLIENT_OPTIONS);
     this.client = client;
+    activeClient = client;
     this.attachHandlers(client);
     await client.login(BOT_TOKEN);
   }
@@ -2181,6 +2761,8 @@ class BotManager {
     if (interaction.isChatInputCommand()) return this.handleCommand(interaction);
     if (interaction.isAutocomplete?.()) return interaction.respond([]).catch(() => {});
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('srv:')) return this.handleSelect(interaction);
+    if (interaction.isButton() && interaction.customId.startsWith('settings:')) return this.handleSettingsButton(interaction);
+    if (interaction.isChannelSelectMenu?.() && interaction.customId === 'settings:livechannel') return this.handleSettingsChannel(interaction);
     if (interaction.isButton() && interaction.customId.startsWith('copyaddr:')) return this.handleCopyAddress(interaction);
     // Menus and buttons from messages posted before a restart point at state
     // this process no longer has. Answer anyway so Discord does not leave the
@@ -2325,6 +2907,7 @@ class BotManager {
         case 'restart': return await this.cmdAction(interaction, 'restart');
         case 'status': return await this.cmdStatus(interaction);
         case 'players': return await this.cmdPlayers(interaction);
+        case 'settings': return await this.cmdSettings(interaction);
         case 'unlink': return await this.cmdUnlink(interaction);
         case 'help': return await this.cmdHelp(interaction);
         default: return this.reply(interaction, { embeds: [errorEmbed('Unknown command.')] });
@@ -2333,6 +2916,116 @@ class BotManager {
       console.error(`[bot] /${interaction.commandName} failed:`, err);
       return this.reply(interaction, { embeds: [errorEmbed(friendlyError(err))] });
     }
+  }
+
+
+  async componentUpdate(interaction, payload) {
+    try {
+      return interaction.deferred || interaction.replied
+        ? await interaction.editReply(payload)
+        : await interaction.update(payload);
+    } catch (err) {
+      if ([10062, 40060].includes(err?.code) && !interaction.deferred && !interaction.replied) {
+        try {
+          await interaction.deferUpdate();
+          return await interaction.editReply(payload);
+        } catch {}
+      }
+      throw err;
+    }
+  }
+
+  async settingsError(interaction, message) {
+    const embeds = [new EmbedBuilder()
+      .setColor(0xf59e0b)
+      .setTitle('Atercord Settings')
+      .setDescription(String(message).slice(0, 1800))];
+    try {
+      if (interaction.deferred || interaction.replied) return await interaction.followUp({ embeds, flags: EPHEMERAL });
+      return await interaction.reply({ embeds, flags: EPHEMERAL });
+    } catch {}
+  }
+
+  async cmdSettings(interaction) {
+    if (!interaction.guildId) return this.reply(interaction, { embeds: [errorEmbed('Settings only work inside a Discord server.')] });
+    if (!canManageGuild(interaction)) return this.reply(interaction, { embeds: [errorEmbed('You need the **Manage Server** permission to change Atercord settings.')] });
+    return this.reply(interaction, {
+      embeds: [settingsEmbed(interaction.guildId)],
+      components: settingsComponents(interaction.guildId),
+    });
+  }
+
+  async handleSettingsButton(interaction) {
+    if (!interaction.guildId) return this.settingsError(interaction, 'Settings only work inside a Discord server.');
+    if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change Atercord settings.');
+    const id = interaction.customId;
+
+    if (id === 'settings:live') {
+      return this.componentUpdate(interaction, settingsChannelPanel(interaction.guildId));
+    }
+    if (id === 'settings:back') {
+      return this.componentUpdate(interaction, {
+        embeds: [settingsEmbed(interaction.guildId)],
+        components: settingsComponents(interaction.guildId),
+      });
+    }
+    if (id === 'settings:liveoff') {
+      updateGuildSettings(interaction.guildId, { liveChatChannelId: '', autoStatus: false });
+      syncConsolesForGuild(interaction.guildId);
+      cancelStartNotificationsForGuild(interaction.guildId);
+      return this.componentUpdate(interaction, {
+        embeds: [settingsEmbed(interaction.guildId)],
+        components: settingsComponents(interaction.guildId),
+      });
+    }
+    if (id === 'settings:heads') {
+      const current = getGuildSettings(interaction.guildId);
+      updateGuildSettings(interaction.guildId, { playerHeads: !current.playerHeads });
+      return this.componentUpdate(interaction, {
+        embeds: [settingsEmbed(interaction.guildId)],
+        components: settingsComponents(interaction.guildId),
+      });
+    }
+    if (id === 'settings:auto') {
+      const current = getGuildSettings(interaction.guildId);
+      if (!current.liveChatChannelId && !current.autoStatus) {
+        return this.settingsError(interaction, 'Choose a **Live chats** channel before turning on auto status.');
+      }
+      const next = updateGuildSettings(interaction.guildId, { autoStatus: !current.autoStatus });
+      if (!next.autoStatus) cancelStartNotificationsForGuild(interaction.guildId);
+      return this.componentUpdate(interaction, {
+        embeds: [settingsEmbed(interaction.guildId)],
+        components: settingsComponents(interaction.guildId),
+      });
+    }
+    return this.settingsError(interaction, 'That settings control is not recognized. Run /settings again.');
+  }
+
+  async handleSettingsChannel(interaction) {
+    if (!interaction.guildId) return this.settingsError(interaction, 'Settings only work inside a Discord server.');
+    if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change Atercord settings.');
+    const channelId = interaction.values?.[0];
+    const channel = channelId
+      ? interaction.guild.channels.cache.get(channelId) || await interaction.guild.channels.fetch(channelId).catch(() => null)
+      : null;
+    if (!channel || ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) {
+      return this.settingsError(interaction, 'Choose a normal text or announcement channel.');
+    }
+    const me = interaction.guild.members.me;
+    const permissions = me ? channel.permissionsFor(me) : null;
+    if (permissions && !permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
+      return this.settingsError(interaction, 'I need **View Channel** and **Send Messages** in that channel before you choose it.');
+    }
+    const previousChannelId = getGuildSettings(interaction.guildId).liveChatChannelId;
+    updateGuildSettings(interaction.guildId, { liveChatChannelId: channel.id });
+    if (previousChannelId && previousChannelId !== channel.id) {
+      cancelStartNotificationsForGuild(interaction.guildId);
+    }
+    syncConsolesForGuild(interaction.guildId);
+    return this.componentUpdate(interaction, {
+      embeds: [settingsEmbed(interaction.guildId)],
+      components: settingsComponents(interaction.guildId),
+    });
   }
 
   async cmdConfigure(interaction, user) {
@@ -2389,7 +3082,7 @@ class BotManager {
       .setDescription(`${editionAddress(formatAddress(server.serverAddress, server.displayAddress), server)} is now linked to your Discord account.${replaced ? ' Your previous server link was replaced.' : ''}`)
       .addFields(
         { name: 'Software', value: `${server.software || 'Minecraft'} ${server.version || ''}`.trim(), inline: true },
-        { name: 'Commands', value: '`/start` `/stop` `/restart` `/status` `/players`', inline: false },
+        { name: 'Commands', value: '`/start` `/stop` `/restart` `/status` `/players` `/settings`', inline: false },
       );
     return this.reply(interaction, { embeds: [embed], components: [] });
   }
@@ -2435,6 +3128,17 @@ class BotManager {
     const result = action === 'start' ? await aternos.start(creds) : action === 'stop' ? await aternos.stop(creds) : await aternos.restart(creds);
     invalidateStatus(link.id);
     if (!result.success) return this.reply(interaction, { embeds: [errorEmbed(result.message)] });
+    if (action === 'start' || action === 'restart') syncConsoleForLink(link);
+    if (action === 'stop') stopConsoleForLink(link.id);
+    if (action === 'start') {
+      if (result.message !== 'already-online') {
+        startStatusNotification(link, interaction.user.id)
+          .catch((err) => console.warn('[console] start notification failed: ' + err.message));
+      }
+    } else {
+      // A pending start notice must not outlive a stop or restart.
+      cancelStartNotification(link.id);
+    }
     const message = actionMessage(link, action, { ok: true, note: result.message });
     const colors = { start: 0x10b981, stop: 0xf97316, restart: 0xf59e0b };
     const embed = new EmbedBuilder()
@@ -2456,10 +3160,13 @@ class BotManager {
         .setTitle('⏳ Bot Busy')
         .setDescription('Lots of users are checking servers right now. Please try again in a few seconds.')] });
     }
+    const settings = getGuildSettings(interaction.guildId);
     // Wait for the face emoji tokens so the player names render inline. This
     // avoids sending a second message just to show the same heads as images.
-    await syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
-    const embed = statusEmbed(link, status, interaction.guildId);
+    if (settings.playerHeads) {
+      await syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
+    }
+    const embed = statusEmbed(link, status, interaction.guildId, settings.playerHeads);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
     );
@@ -2516,12 +3223,15 @@ class BotManager {
           : `${editionAddress(displayAddress(link), { ...link, ...status })} is not online right now (${status.rawStatus || status.label}).`)] });
     }
     const list = status.players?.list || [];
+    const settings = getGuildSettings(interaction.guildId);
     // Wait for the face emoji tokens so the player names render inline.
-    await syncHeadEmojis(this.client, list, this.client.token, interaction.guild).catch(() => {});
+    if (settings.playerHeads) {
+      await syncHeadEmojis(this.client, list, this.client.token, interaction.guild).catch(() => {});
+    }
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle('👥 Players')
-      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
+      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId, settings.playerHeads).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
       .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
       .setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` })
       .setTimestamp();
@@ -2551,9 +3261,10 @@ class BotManager {
       .setTitle(`${botName} — Help`)
       .setDescription('Control an Aternos Minecraft server from Discord.')
       .addFields(
-        { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/unlink` `/help`' },
+        { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/settings` `/unlink` `/help`' },
         { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
         { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. The chosen server replaces the previous link.' },
+        { name: '3. Server settings', value: 'Administrators can run `/settings` to choose a live chat channel, toggle player heads, and enable automatic start/online notices.' },
       )
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });
@@ -2613,6 +3324,8 @@ async function main() {
   const bot = new BotManager();
   const shutdown = async (signal) => {
     logWarn(`[bot] ${signal} received; shutting down.`);
+    stopAllConsoles();
+    for (const linkId of [...startNotifications.keys()]) cancelStartNotification(linkId);
     try { bot.client?.destroy(); } catch {}
     process.exit(0);
   };
@@ -2636,6 +3349,8 @@ if (isMain) main();
 export {
   AternosError, aternos, canonicalAddress, cleanMotd, cleanPlayerName, cleanVersion,
   copyAddress, displayAddress, editionAddress, extractLastStatus, formatAddress,
-  formatMotd, getLinkStatus, main, mapStatus, normalizeServerCookie, normalizeSession,
-  parseServerCards, pingMinecraftServer, serverEdition, statusEmbed, stripMinecraftFormatting,
+  formatCountdown, formatMotd, getGuildSettings, getLinkStatus, main, mapStatus,
+  normalizeServerCookie, normalizeSession, parsePlayerChat, parseServerCards,
+  pingMinecraftServer, serverEdition, statusEmbed, stripMinecraftFormatting,
+  updateGuildSettings,
 };

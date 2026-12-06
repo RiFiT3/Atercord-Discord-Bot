@@ -6,3 +6,5 @@ token.txt
 token
 bot-token.txt
 *.log
+atercord-settings.json
+atercord-settings.json.*.tmp

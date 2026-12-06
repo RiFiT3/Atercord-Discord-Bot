@@ -45,12 +45,23 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 | `/restart` | Restarts it |
 | `/status` | Address, software, version, MOTD, and player count |
 | `/players` | Who is online right now |
+| `/settings` | Admin panel for live chat, player heads, and automatic status alerts |
 | `/unlink` | Removes the link and the stored cookie |
 | `/help` | Setup notes inside Discord |
 
 Replies are private. Run `/configure` again to switch servers.
 
 `/status` and `/players` reuse the last check for up to 45 seconds so they reply fast. `/start`, `/stop`, and `/restart` clear that cache.
+
+### Live chat and alerts
+
+Run `/settings` as someone with **Manage Server**. The panel has three controls:
+
+- **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored.
+- **Player heads** toggles the uploaded skin faces in live chat, `/status`, and `/players`.
+- **Auto status** posts a short starting notice when `/start` is used, then deletes it and mentions the person who started the server when it comes online. The replacement message includes the Aternos offline countdown when Aternos has published it.
+
+Settings are stored in `atercord-settings.json` and survive normal restarts. Server links and Aternos cookies are still memory-only.
 
 ## Setup
 
@@ -156,7 +167,7 @@ A few things that apply everywhere:
 
 - Use 256 MB RAM or more if you can. 100–128 MB may work because the start script uses low-memory Node flags, but it's close.
 - Run one copy per token. Two copies will fight over slash commands.
-- Free hosts restart containers. That clears links and cookies, so everyone runs `/configure` again.
+- Free hosts restart containers. That clears links and cookies, so everyone runs `/configure` again. `/settings` choices are kept in `atercord-settings.json` when the filesystem is writable.
 - A small VPS is more reliable than free panels if you want the bot online all the time.
 - Only give a host your bot token. Never give it your Discord password or Aternos password. The Aternos cookie goes in `/configure`, not in the hosting panel.
 
@@ -164,7 +175,7 @@ The health server listens on `SERVER_PORT`, then `PORT`, then `3000`. Under heav
 
 ## Config
 
-Optional: `BOT_TOKEN`, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, `SERVER_PORT`, `PORT`, `BOT_PRESENCE`, and `CURL_IMPERSONATE_BIN`.
+Optional: `BOT_TOKEN`, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, `SERVER_PORT`, `PORT`, `BOT_PRESENCE`, `SETTINGS_FILE`, and `CURL_IMPERSONATE_BIN`. `SETTINGS_FILE` defaults to `atercord-settings.json` in the working directory.
 
 Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIMEOUT_MS`, `MAX_ACTIVE_INTERACTIONS`, and `HEAD_QUEUE_LIMIT`.
 
@@ -187,7 +198,7 @@ By using Atercord, you agree to these terms.
 
 1. **Aternos doesn't allow this.** Atercord automates the Aternos website, which breaks [their terms](https://aternos.gmbh/en/aternos/terms). I'm not responsible if your account or server gets suspended or banned. Use an account you can afford to lose.
 2. **No promises.** The bot or this repository can stop working, change, or be taken down at any time. There is no uptime guarantee.
-3. **Your cookie is your responsibility.** `/configure` keeps your `ATERNOS_SESSION` cookie in memory so the bot can log in to Aternos. A restart or `/unlink` clears it. If you use someone else's copy of the bot, you're trusting that person with the cookie. If you don't trust them, [run your own](#hosting).
+3. **Your cookie is your responsibility.** `/configure` keeps your `ATERNOS_SESSION` cookie in memory so the bot can log in to Aternos. A restart or `/unlink` clears it. If you use someone else's copy of the bot, you're trusting that person with the cookie. If you don't trust them, [run your own](#hosting). The settings file contains only channel IDs and on/off switches, never cookies or tokens.
 4. **No warranty.** The bot comes as-is. I can't recover a banned account, a deleted server, or a lost world.
 5. **These terms can change.** If the bot changes, these terms may change too. Continuing to use it means you accept the new version.
 

@@ -597,6 +597,10 @@ function mapStatus(lastStatus, html = '') {
   const code = statusValue === undefined || statusValue === null || statusValue === '' ? NaN : Number(statusValue);
   const label = decodeLabel(raw?.label || raw?.lang || '');
   const lower = label.toLowerCase();
+  // `lang` is Aternos' stable English status key; `label` is localized. Check
+  // both so translated queue/preparing labels still map correctly.
+  const langLower = decodeLabel(raw?.lang || '').toLowerCase();
+  const words = (lower + ' ' + langLower).trim();
   const classText = decodeLabel(raw?.class || '').toLowerCase();
   const withLabel = (status, fallback) => ({ status, rawStatus: label || fallback });
   const queueData = raw && (
@@ -620,14 +624,16 @@ function mapStatus(lastStatus, html = '') {
   // already says what is happening (for example code 3 while "Saving ...").
   // Transition words win over the numeric code for that reason; plain
   // online/offline still falls through to the code below.
-  if (lower.includes('crash') || classText.includes('crash')) return withLabel('crashed', 'Crashed');
-  if (lower.includes('saving') || lower.includes('save world') || classText.includes('saving')) return withLabel('saving', 'Saving ...');
-  if (lower.includes('stopp') || classText.includes('stopp')) return withLabel('stopping', 'Stopping ...');
-  if (lower.includes('restart') || classText.includes('restart')) return withLabel('restarting', 'Restarting ...');
-  if (queueData || lower.includes('queue') || lower.includes('waiting') || lower.includes('confirm') || classText.includes('queue') || classText.includes('confirm')) return withLabel('queue', 'In Queue');
-  if (lower.includes('preparing') || lower.includes('prepare') || classText.includes('preparing')) return withLabel('preparing', 'Preparing ...');
-  if (lower.includes('starting') || lower.includes('booting') || classText.includes('starting')) return withLabel('starting', 'Starting ...');
-  if (lower.includes('loading') || lower.includes('load world') || classText.includes('loading')) return withLabel('loading', 'Loading ...');
+  if (words.includes('crash') || classText.includes('crash')) return withLabel('crashed', 'Crashed');
+  if (words.includes('saving') || words.includes('save world') || classText.includes('saving')) return withLabel('saving', 'Saving ...');
+  if (words.includes('stopp') || classText.includes('stopp')) return withLabel('stopping', 'Stopping ...');
+  if (words.includes('restart') || classText.includes('restart')) return withLabel('restarting', 'Restarting ...');
+  if (words.includes('queue') || words.includes('waiting') || words.includes('confirm')) return withLabel('queue', 'In Queue');
+  if (words.includes('preparing') || words.includes('prepare') || classText.includes('preparing')) return withLabel('preparing', 'Preparing ...');
+  if (words.includes('starting') || words.includes('booting')) return withLabel('starting', 'Starting ...');
+  if (words.includes('loading') || words.includes('load world')) return withLabel('loading', 'Loading ...');
+  if (words.includes('offline')) return withLabel('offline', 'Offline');
+  if (words.includes('online')) return withLabel('online', 'Online');
 
   if (code === 0) return withLabel('offline', 'Offline');
   if (code === 1) return withLabel('online', 'Online');
@@ -638,13 +644,15 @@ function mapStatus(lastStatus, html = '') {
   if (code === 5) return withLabel('saving', 'Saving ...');
   if (code === 6) return withLabel('loading', 'Loading ...');
   if (code === 7) return withLabel('crashed', 'Crashed');
-  if (code === 10) return withLabel('preparing', 'Preparing ...');
+  // Code 10 is used for both Preparing and the queue. Only trust the queue
+  // marker when the label itself did not tell us this is Preparing.
+  if (code === 10) return queueData ? withLabel('queue', 'In Queue') : withLabel('preparing', 'Preparing ...');
+  if (queueData) return withLabel('queue', 'In Queue');
+  // The CSS queue class is a last-resort hint. Aternos reuses generic classes
+  // during transitions, so never let it override an explicit status.
+  if (classText.includes('queue') || classText.includes('confirm')) return withLabel('queue', 'In Queue');
 
   if (!Number.isNaN(code)) return withLabel('unknown', `Unknown status (${code})`);
-  if (raw && lower) {
-    if (lower.includes('offline')) return withLabel('offline', 'Offline');
-    if (lower.includes('online')) return withLabel('online', 'Online');
-  }
   if (raw) return withLabel('unknown', 'Unknown');
 
   if (/status[\s-]online/i.test(html)) return { status: 'online', rawStatus: 'Online' };
@@ -783,11 +791,51 @@ function parseServerCards(html) {
   return servers;
 }
 
+function parseAternosQueue(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (!Object.keys(raw).length) return null;
+  const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  return {
+    position: number(raw.position),
+    count: number(raw.count),
+    percentage: number(raw.percentage),
+    minutes: number(raw.minutes),
+    pending: typeof raw.pending === 'string' ? raw.pending : '',
+    time: typeof raw.time === 'string' ? raw.time : '',
+  };
+}
+
+function detectQueueConfirm(html, lastStatus, mappedStatus) {
+  if (mappedStatus !== 'queue') return false;
+  const queue = parseAternosQueue(lastStatus?.queue);
+  const words = [lastStatus?.lang, lastStatus?.label, queue?.pending]
+    .map((value) => decodeLabel(value || ''))
+    .join(' ')
+    .toLowerCase();
+  // Aternos marks the front of the queue as pending:"ready" and shows the
+  // Confirm Now button at that point. Some locales use "confirm" instead.
+  if (/\b(?:confirm|ready)\b/.test(words)) return true;
+  // The rendered page keeps the Confirm Now button in the queueing action
+  // group. It is only visible once Aternos is ready for the click. Use this as
+  // a fallback for localized pages where lang/label are not in English.
+  const actions = [...String(html || '').matchAll(/class=["'][^"']*\bserver-actions\b[^"']*["'][^>]*>/gi)]
+    .map((match) => match[0])
+    .filter((tag) => /\bqueueing\b/i.test(tag));
+  if (!actions.length) return false;
+  const hidden = /\b(?:hidden|d-none)\b|display\s*:\s*none|visibility\s*:\s*hidden|aria-hidden=["']true/i;
+  if (actions.every((tag) => hidden.test(tag))) return false;
+  const button = String(html || '').match(/<[^>]*\bid=["']confirm["'][^>]*>/i);
+  if (!button) return false;
+  return !hidden.test(button[0]);
+}
+
 function pageToState(html, lastStatus) {
   if (!lastStatus || typeof lastStatus !== 'object') {
     throw new AternosError('PARSE_ERROR', 'Aternos returned an unreadable server page. Try again in a moment.', true);
   }
   const mapped = mapStatus(lastStatus, html);
+  const queue = parseAternosQueue(lastStatus.queue);
+  const queueConfirm = detectQueueConfirm(html, lastStatus, mapped.status);
   const port = Number(lastStatus.port) || 25565;
   const parsedSoftware = splitSoftwareVersion(
     decodeLabel(lastStatus.software || ''),
@@ -805,6 +853,8 @@ function pageToState(html, lastStatus) {
     serverPort: port,
     dynip: lastStatus.dynip || '',
     countdown: Number.isFinite(Number(lastStatus.countdown)) ? Number(lastStatus.countdown) : null,
+    queue,
+    queueConfirm,
     serverId: lastStatus.id || '',
     name: lastStatus.name || '',
     raw: lastStatus,
@@ -1009,6 +1059,42 @@ class AternosClient {
       'X-Headertoken': token,
     }, 9000);
     return { raw: raw.body || '', token, sec, status: raw.status };
+  }
+
+  async confirmQueue(creds) {
+    // Aternos only keeps the queue reservation when the Confirm Now button is
+    // accepted within its short window. This uses the same authenticated action
+    // endpoint/cookies as start, but never sends a second start request.
+    return this.withLock(`action:${normalizeSession(creds.sessionCookie)}`, async () => {
+      let lastError = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const token = await this.getToken(creds, attempt > 0);
+        if (!token) throw new AternosError('NO_TOKEN', 'Could not read the Aternos authorization token. Re-link the server.', true);
+        const result = await this.rawAction(creds, 'confirm', { headstart: 'false', 'access-credits': 'false' }, token);
+        const raw = String(result.raw || '');
+        if (result.status >= 200 && result.status < 300 && !raw.trim()) return { success: true, message: '' };
+        if (isLoginPage(raw)) throw new AternosError('INVALID_SESSION', 'This ATERNOS_SESSION cookie is invalid or expired. Re-link the server.');
+        if (isChallenge(raw)) throw new AternosError('RATE_LIMITED', 'Aternos is rate limiting this host. Try again later.', true);
+        // A 2xx from the confirm endpoint is authoritative. Some Aternos
+        // responses are HTML/plain text rather than JSON; do not turn those
+        // into a false failure when the queue was actually accepted.
+        let structured = null;
+        try { structured = JSON.parse(raw); } catch {}
+        if (result.status >= 200 && result.status < 300 && !structured) {
+          return { success: true, message: '' };
+        }
+        const parsed = this.classifyResponse(raw, 'confirm');
+        if (parsed.kind === 'ok') return { success: true, message: parsed.message || '' };
+        lastError = new AternosError(
+          parsed.code || 'CONFIRM_FAILED',
+          parsed.message || 'Aternos did not accept the queue confirmation.',
+          parsed.kind === 'token' || result.status === 0 || result.status >= 500,
+        );
+        if (parsed.kind !== 'token' && result.status !== 0 && result.status < 500) break;
+        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      throw lastError || new AternosError('CONFIRM_FAILED', 'Aternos did not accept the queue confirmation.', true);
+    });
   }
 
   async runAction(creds, action) {
@@ -1381,6 +1467,10 @@ const DEFAULT_GUILD_SETTINGS = Object.freeze({
   liveChatChannelId: '',
   playerHeads: true,
   autoStatus: false,
+  // Clicking "Confirm Now" is the step that actually keeps an Aternos queue
+  // reservation alive. Default it on for /start and /restart, but let server
+  // administrators turn it off in Settings.
+  autoConfirm: true,
 });
 const guildSettings = new Map();
 
@@ -1390,6 +1480,7 @@ function normalizeGuildSettings(raw = {}) {
     liveChatChannelId: /^\d{15,22}$/.test(channel) ? channel : '',
     playerHeads: raw.playerHeads !== false,
     autoStatus: raw.autoStatus === true,
+    autoConfirm: raw.autoConfirm !== false,
   };
 }
 
@@ -1658,6 +1749,8 @@ async function computeStatus(link) {
     version: cleanVersion(live?.version) || cleanVersion(aternosState?.version) || cleanVersion(link.version) || '',
     motd: formatMotd(live?.motd || aternosState?.motd || ''),
     countdown: aternosState?.countdown ?? null,
+    queue: aternosState?.queue || null,
+    queueConfirm: Boolean(aternosState?.queueConfirm),
     checkedAt: Date.now(),
     latency: live?.latency || 0,
     pingSource: live?.source || 'none',
@@ -1752,6 +1845,12 @@ function statusEmbed(link, status, guildId = null, showHeads = true) {
     .setTitle('Server Status')
     .setDescription(`${editionLine}\n${statusLine}`)
     .addFields({ name: 'Players', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true });
+  if (status.status === 'queue') {
+    const queueLine = status.queueConfirm
+      ? 'Your turn · Now · **Confirm Now** ready'
+      : queuePositionText(status.queue) + ' · ' + queueWaitText(status.queue);
+    embed.addFields({ name: 'Queue', value: queueLine, inline: false });
+  }
   const software = cleanSoftware(status.software || '');
   const version = cleanVersion(status.version || '');
   if (software || version) embed.addFields({ name: 'Software', value: `${software || 'Java'} ${version}`.trim(), inline: true });
@@ -1762,6 +1861,94 @@ function statusEmbed(link, status, guildId = null, showHeads = true) {
   if (status.motd) embed.addFields({ name: 'MOTD', value: status.motd.slice(0, 1000) });
   embed.setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` });
   return embed.setTimestamp();
+}
+
+function queuePositionText(queue) {
+  const pending = String(queue?.pending || '').trim().toLowerCase();
+  if (/^(?:ready|confirm)$/.test(pending)) return 'Your turn';
+  const position = Math.max(0, Number(queue?.position) || 0);
+  const count = Math.max(0, Number(queue?.count) || 0);
+  if (position > 0 && count > 0) return '#' + position + ' of ' + count;
+  if (position > 0) return '#' + position;
+  if (count > 0) return 'Next in line';
+  return 'Calculating...';
+}
+
+function queueWaitText(queue) {
+  const pending = String(queue?.pending || '').trim().toLowerCase();
+  if (/^(?:ready|confirm)$/.test(pending)) return 'Now';
+  const time = String(queue?.time || '').trim();
+  if (time) return time.replace(/^ca\.\s*/i, '~').slice(0, 80);
+  const minutes = Math.max(0, Number(queue?.minutes) || 0);
+  return minutes > 0 ? '~' + minutes + ' min' : 'Unknown';
+}
+
+function queueStatusEmbed(link, status, settings = {}, { confirmed = false, confirmError = '' } = {}) {
+  const autoConfirm = settings.autoConfirm !== false;
+  const ready = Boolean(status.queueConfirm);
+  const address = editionAddress(displayAddress(link), { ...link, ...status });
+  const title = confirmed
+    ? '✅ Queue confirmed — starting'
+    : ready
+      ? (autoConfirm ? '✅ Your turn — confirming...' : '🕓 Your turn — confirm now')
+      : '🕓 Waiting in queue';
+  const lines = [address + (confirmed ? ' is starting.' : ' is waiting for an Aternos slot.')];
+  if (confirmed) {
+    lines.push('The queue confirmation was accepted. The server is starting now.');
+  } else if (ready && autoConfirm) {
+    lines.push('Your turn arrived. The bot is clicking **Confirm Now** automatically.');
+  } else if (ready) {
+    lines.push('Your turn arrived. Auto confirm is off, so open Aternos and click **Confirm Now** before the queue drops you.');
+  } else if (autoConfirm) {
+    lines.push('The bot will click **Confirm Now** automatically when your turn arrives.');
+  } else {
+    lines.push('Auto confirm is off. Keep an eye on Aternos so you do not lose your place.');
+  }
+  const embed = new EmbedBuilder()
+    .setColor(confirmed || ready ? 0x10b981 : 0xf59e0b)
+    .setTitle(title)
+    .setDescription(lines.join('\n\n'))
+    .addFields(
+      { name: 'Position', value: ready ? 'Your turn' : queuePositionText(status.queue), inline: true },
+      { name: 'Estimated wait', value: ready ? 'Now' : queueWaitText(status.queue), inline: true },
+      { name: 'Auto confirm', value: autoConfirm ? 'On' : 'Off', inline: true },
+    );
+  if (confirmError) {
+    embed.addFields({ name: 'Confirm retry', value: ('Could not click **Confirm Now**: ' + confirmError).slice(0, 1000), inline: false });
+  }
+  return embed
+    .setFooter({ text: 'Queue progress updates automatically' })
+    .setTimestamp();
+}
+
+function queueConfirmationEmbed(link, status = {}, settings = {}, { confirmed = false, failed = false, manual = false, error = '' } = {}) {
+  const address = editionAddress(displayAddress(link), { ...link, ...status });
+  const autoConfirm = settings.autoConfirm !== false;
+  const title = confirmed
+    ? '✅ Queue confirmed — starting'
+    : manual
+      ? '🕓 Your turn — confirm now'
+      : failed
+        ? '⚠️ Queue confirmation failed'
+        : '🕓 Confirming your queue spot...';
+  const description = confirmed
+    ? address + ' is starting now. The queue confirmation was accepted.'
+    : manual
+      ? address + ' is at the front of the queue. Auto confirm is off, so open Aternos and click **Confirm Now** before the queue drops you.'
+      : failed
+        ? address + ' reached the front of the queue, but Aternos did not accept the automatic confirmation.'
+        : address + ' reached the front of the queue. The bot is accepting **Confirm Now** automatically.';
+  const embed = new EmbedBuilder()
+    .setColor(confirmed ? 0x10b981 : failed ? 0xef4444 : 0xf59e0b)
+    .setTitle(title)
+    .setDescription(description)
+    .addFields({ name: 'Auto confirm', value: autoConfirm ? 'On' : 'Off', inline: true });
+  if (error) {
+    embed.addFields({ name: 'Last error', value: ('Aternos said: ' + error).slice(0, 1000), inline: false });
+  }
+  return embed
+    .setFooter({ text: autoConfirm ? 'The bot retries Confirm Now for a short time.' : 'Open Aternos and click Confirm Now.' })
+    .setTimestamp();
 }
 
 function actionMessage(link, action, { ok = false, note = '' } = {}) {
@@ -2202,6 +2389,7 @@ function settingsEmbed(guildId) {
   const channel = settings.liveChatChannelId ? '<#' + settings.liveChatChannelId + '>' : 'Not set';
   const heads = settings.playerHeads ? 'On' : 'Off';
   const auto = settings.autoStatus ? 'On' : 'Off';
+  const confirm = settings.autoConfirm ? 'On' : 'Off';
   return new EmbedBuilder()
     .setColor(0x6366f1)
     .setTitle(botName + ' Settings')
@@ -2209,7 +2397,7 @@ function settingsEmbed(guildId) {
     .addFields(
       { name: '💬 Live chats', value: channel + '\nFetches player chats from the Aternos server console and sends them to the selected channel.', inline: false },
       { name: '🧑 Player heads', value: heads + '\nTurns the chat head icon on or off next to player names.', inline: false },
-      { name: '🔔 Auto status', value: auto + '\nNotifies the user who runs `/start` or `/restart` when the server comes online.', inline: false },
+      { name: '🔔 Auto status', value: auto + '\nNotifies the user who runs `/start` or `/restart` when the server comes online.\n**Auto confirm:** ' + confirm + ' · accepts the Aternos queue confirmation automatically.', inline: false },
     )
     .setFooter({ text: 'Server administrators only · Settings persist across restarts' })
     .setTimestamp();
@@ -2234,6 +2422,52 @@ function settingsComponents(guildId) {
       .setEmoji('🔔')
       .setStyle(settings.autoStatus ? ButtonStyle.Success : ButtonStyle.Secondary),
   )];
+}
+
+function settingsAutoPanel(guildId) {
+  const settings = getGuildSettings(guildId);
+  const auto = settings.autoStatus ? 'On' : 'Off';
+  const confirm = settings.autoConfirm ? 'On' : 'Off';
+  const embed = new EmbedBuilder()
+    .setColor(0x6366f1)
+    .setTitle('🔔 Auto Status')
+    .setDescription('Choose what ' + guildBotName(guildId) + ' does while `/start` or `/restart` is waiting for Aternos.')
+    .addFields(
+      {
+        name: 'Online status notice',
+        value: auto === 'On'
+          ? '**On** · Sends the person who ran the command a private message when the server is online, then removes the command reply.'
+          : '**Off** · The command reply is left as the only progress message.',
+        inline: false,
+      },
+      {
+        name: 'Queue auto confirm',
+        value: confirm === 'On'
+          ? '**On** · When Aternos shows **Confirm Now**, the bot accepts it automatically so the queue reservation does not expire.'
+          : '**Off** · The bot reports your queue position and asks you to click **Confirm Now** on Aternos yourself.',
+        inline: false,
+      },
+    )
+    .setFooter({ text: 'Queue progress is always reported, even when both toggles are off.' });
+  const row = new ActionRowBuilder();
+  row.addComponents(
+    new ButtonBuilder()
+      .setCustomId('settings:autostatus')
+      .setLabel('Auto status')
+      .setEmoji('🔔')
+      .setStyle(settings.autoStatus ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('settings:autoconfirm')
+      .setLabel('Auto confirm')
+      .setEmoji('✅')
+      .setStyle(settings.autoConfirm ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('settings:back')
+      .setLabel('Back')
+      .setEmoji('↩️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+  return { embeds: [embed], components: [row] };
 }
 
 function settingsChannelPanel(guildId) {
@@ -2907,11 +3141,31 @@ function cancelStartNotification(linkId) {
   startNotifications.delete(String(linkId));
 }
 
-function cancelStartNotificationsForGuild(guildId) {
-  for (const linkId of [...startNotifications.keys()]) {
-    const link = getLink(linkId);
-    if (!link || String(link.guildId) === String(guildId)) cancelStartNotification(linkId);
-  }
+
+function queueSettledEmbed(link, status = {}, { online = false, confirmed = false, timedOut = false } = {}) {
+  const address = editionAddress(displayAddress(link), { ...link, ...status });
+  const failed = ['offline', 'crashed'].includes(status.status);
+  const title = timedOut
+    ? '⌛ Queue watch timed out'
+    : online
+      ? '🟢 Server is online'
+      : failed
+        ? '❌ Queue ended'
+        : confirmed
+          ? '✅ Queue confirmed — starting'
+          : '🚀 Starting server';
+  const description = timedOut
+    ? address + ' is no longer being watched. Run `/start` again to check the queue and retry.'
+    : online
+      ? address + ' is online.'
+      : failed
+        ? address + ' went offline before it came online. Run `/start` to try again.'
+        : address + ' is starting now.' + (confirmed ? ' The queue confirmation was accepted.' : '');
+  return new EmbedBuilder()
+    .setColor(timedOut ? 0xf59e0b : failed ? 0xef4444 : 0x10b981)
+    .setTitle(title)
+    .setDescription(description)
+    .setTimestamp();
 }
 
 function onlineNoticeContent(userId, edition, address, left) {
@@ -2919,13 +3173,19 @@ function onlineNoticeContent(userId, edition, address, left) {
     + (left ? ' Only ⏳ ' + left + ' left.' : '');
 }
 
-async function startStatusNotification(link, userId, action = 'start', interaction = null) {
-  if (!link?.guildId || !userId) return;
-  const settings = getGuildSettings(link.guildId);
-  if (!settings.autoStatus || !activeClient) return;
+const QUEUE_IDLE_GRACE_MS = 2 * 60_000;
+const QUEUE_WATCH_TIMEOUT_MS = 2 * 60 * 60_000;
+const WATCH_MAX_TIMEOUT_MS = QUEUE_WATCH_TIMEOUT_MS;
+const CONFIRM_RETRY_MS = 10_000;
+const CONFIRM_MAX_ATTEMPTS = 30;
+const CONFIRM_WINDOW_MS = 45_000;
 
-  // Register the job immediately so /stop, /unlink, or a settings change can
-  // cancel it before the first status poll.
+async function startStatusNotification(link, userId, action = 'start', interaction = null, initialQueue = null) {
+  if (!link?.guildId || !userId || !activeClient) return null;
+
+  // This one job owns both queue progress and the final online notice. Running
+  // them together avoids two status polls every few seconds and lets a queue
+  // confirmation still be reported when Auto status is off.
   cancelStartNotification(link.id);
   const job = {
     linkId: link.id,
@@ -2933,6 +3193,16 @@ async function startStatusNotification(link, userId, action = 'start', interacti
     action: action === 'restart' ? 'restart' : 'start',
     interaction,
     sawOffline: false,
+    queueSeen: Boolean(initialQueue),
+    initialQueue: Boolean(initialQueue),
+    queueResolved: false,
+    queueConfirmed: false,
+    confirmAttempts: 0,
+    lastConfirmAt: 0,
+    confirmWindowStartedAt: 0,
+    confirmPreparingReset: false,
+    confirmError: '',
+    lastMessageKey: '',
     startedAt: Date.now(),
     timeout: null,
     interval: null,
@@ -2950,65 +3220,211 @@ async function startStatusNotification(link, userId, action = 'start', interacti
     return true;
   };
 
+  const editReply = async (embed, key) => {
+    if (!job.interaction || startNotifications.get(String(link.id)) !== job) return;
+    if (job.lastMessageKey === key) return;
+    try {
+      await job.interaction.editReply({ embeds: [embed], components: [] });
+      job.lastMessageKey = key;
+    } catch (err) {
+      const code = Number(err?.code);
+      if (![10062, 40060, 10008, 10015].includes(code)) {
+        console.warn('[queue] could not update the command reply: ' + (err?.code || err?.message));
+      }
+    }
+  };
+
+  const tryConfirm = async () => {
+    const now = Date.now();
+    if (job.queueConfirmed || job.confirmAttempts >= CONFIRM_MAX_ATTEMPTS) return;
+    if (now - job.lastConfirmAt < CONFIRM_RETRY_MS) return;
+    const latest = getGuildSettings(link.guildId);
+    if (!latest.autoConfirm) return;
+    job.lastConfirmAt = now;
+    job.confirmAttempts += 1;
+    try {
+      await aternos.confirmQueue(link);
+      job.queueConfirmed = true;
+      job.confirmError = '';
+      job.lastMessageKey = '';
+      console.log('[queue] accepted the Confirm Now prompt for ' + address + '.');
+    } catch (err) {
+      job.confirmError = err?.message || 'Aternos rejected the confirmation.';
+      console.warn('[queue] could not confirm ' + address + ': ' + (err?.code || err?.message));
+    }
+  };
+
   const tick = async () => {
     if (job.busy || startNotifications.get(String(link.id)) !== job) return;
     job.busy = true;
     try {
-      const now = getGuildSettings(link.guildId);
-      if (!now.autoStatus) {
-        await finish();
-        return;
-      }
-      if (Date.now() - job.startedAt > NOTIFY_TIMEOUT_MS) {
+      const watchLimit = job.queueSeen ? QUEUE_WATCH_TIMEOUT_MS : NOTIFY_TIMEOUT_MS;
+      if (Date.now() - job.startedAt > watchLimit) {
+        if (job.queueSeen) await editReply(queueSettledEmbed(link, {}, { timedOut: true }), 'timeout');
         await finish();
         return;
       }
       const status = await getLinkStatus(link, { force: true }).catch(() => null);
       if (!status) return;
-      // The toggle may have changed while the status request was in flight.
-      const latest = getGuildSettings(link.guildId);
-      if (!latest.autoStatus) {
-        await finish();
-        return;
-      }
       if (status.errorCode === 'INVALID_SESSION') {
+        if (job.queueSeen) {
+          const expired = new EmbedBuilder()
+            .setColor(0xef4444)
+            .setTitle('❌ Aternos session expired')
+            .setDescription('Run `/configure` with a fresh ATERNOS_SESSION cookie, then `/start` again.')
+            .setTimestamp();
+          await editReply(expired, 'session-expired');
+        }
         await finish();
         return;
       }
-      if (!status.online) {
-        job.sawOffline = true;
+      const latest = getGuildSettings(link.guildId);
+      if (!status.online) job.sawOffline = true;
+
+      if (status.status === 'queue') {
+        job.queueSeen = true;
+        job.queueResolved = false;
+        if (status.queueConfirm && latest.autoConfirm) await tryConfirm();
+        const after = getGuildSettings(link.guildId);
+        const embed = queueStatusEmbed(link, status, after, {
+          confirmed: job.queueConfirmed,
+          confirmError: status.queueConfirm ? job.confirmError : '',
+        });
+        const key = [
+          'queue',
+          status.queueConfirm ? 'confirm' : 'wait',
+          status.queue?.position ?? '',
+          status.queue?.count ?? '',
+          status.queue?.time || '',
+          job.queueConfirmed ? 'accepted' : '',
+          after.autoConfirm ? 'auto' : 'manual',
+          job.confirmError,
+        ].join('|');
+        await editReply(embed, key);
         return;
       }
-      // /restart can report the old online state before Aternos actually begins
-      // restarting. Wait for the server to leave online, with a short grace
-      // period so an unusually fast restart still gets its notice.
-      if (job.action === 'restart' && !job.sawOffline && Date.now() - job.startedAt < 30_000) return;
-      const stillCurrent = await finish();
-      if (!stillCurrent) return;
-      const left = formatCountdown(status.countdown);
-      const edition = editionEmojiMarkup(serverEdition({ ...link, ...status }));
-      const content = onlineNoticeContent(job.userId, edition, address, left);
-      const payload = { content, allowedMentions: { users: [job.userId] } };
-      // Only the person who ran /start or /restart should see this. Deliver the
-      // final notice as an ephemeral follow-up, then remove the command reply.
-      if (job.interaction) {
-        try {
-          await job.interaction.followUp({ ...payload, flags: EPHEMERAL });
-          // Best effort: remove the command confirmation after the final
-          // notice is safely delivered.
-          await job.interaction.deleteReply().catch(() => {});
+
+      if (status.online) {
+        if (latest.autoStatus) {
+          // /restart can report the old online state before Aternos actually
+          // begins restarting. Wait for the server to leave online, with a
+          // short grace period so an unusually fast restart still gets its
+          // notice.
+          if (job.action === 'restart' && !job.sawOffline && Date.now() - job.startedAt < 30_000) return;
+          const stillCurrent = await finish();
+          if (!stillCurrent) return;
+          const left = formatCountdown(status.countdown);
+          const edition = editionEmojiMarkup(serverEdition({ ...link, ...status }));
+          const content = onlineNoticeContent(job.userId, edition, address, left);
+          const payload = { content, allowedMentions: { users: [job.userId] } };
+          // Only the person who ran /start or /restart should see this. Deliver
+          // the final notice as an ephemeral follow-up, then remove the command
+          // reply.
+          if (job.interaction) {
+            try {
+              await job.interaction.followUp({ ...payload, flags: EPHEMERAL });
+              await job.interaction.deleteReply().catch(() => {});
+              return;
+            } catch (err) {
+              console.warn('[console] could not send the private online notice: ' + (err?.code || err?.message));
+            }
+          }
+          // If the interaction token has expired, a DM is still private.
+          const user = activeClient?.users?.cache?.get(job.userId)
+            || await activeClient?.users?.fetch(job.userId).catch(() => null);
+          const sent = user
+            ? await user.send(payload).then(() => true).catch(() => false)
+            : false;
+          if (!sent) console.warn('[console] could not deliver the online notice to ' + job.userId + '.');
+          if (sent && job.interaction) await job.interaction.deleteReply().catch(() => {});
           return;
-        } catch (err) {
-          console.warn('[console] could not send the private online notice: ' + (err?.code || err?.message));
         }
+        if (job.queueSeen) await editReply(queueSettledEmbed(link, status, { online: true }), 'online');
+        await finish();
+        return;
       }
-      // If the interaction token has expired, a DM is still private.
-      const user = activeClient?.users?.cache?.get(job.userId)
-        || await activeClient?.users?.fetch(job.userId).catch(() => null);
-      const sent = user
-        ? await user.send(payload).then(() => true).catch(() => false)
-        : false;
-      if (!sent) console.warn('[console] could not deliver the online notice to ' + job.userId + '.');
+
+      // A /start that lands directly in Preparing belongs to the queue
+      // confirmation flow even if no queue object was present in the initial
+      // status. /restart still requires an actual queue marker.
+      const queueContext = job.queueSeen || job.initialQueue || job.action === 'start';
+      if (!job.queueSeen && !(status.status === 'preparing' && queueContext)) {
+        if (!latest.autoStatus) {
+          // Keep a short window open for the queue state to appear after the
+          // start request. Once the server is starting/loading, there is
+          // nothing left for this job to report when Auto status is off.
+          const waitingForQueue = ['offline', 'crashed', 'unknown'].includes(status.status)
+            && Date.now() - job.startedAt < QUEUE_IDLE_GRACE_MS;
+          if (waitingForQueue) return;
+          await finish();
+          return;
+        }
+        return;
+      }
+
+      // Aternos flips to "Preparing" when the queue reaches the front and the
+      // Confirm Now prompt appears. Confirm while it is Preparing, even if the
+      // queue object disappeared from lastStatus before we saw the prompt.
+      if (status.status === 'preparing' && queueContext && !latest.autoConfirm) {
+        await editReply(queueConfirmationEmbed(link, status, latest, { manual: true }), 'confirming|manual');
+        if (!latest.autoStatus) {
+          await finish();
+        }
+        return;
+      }
+      const canConfirm = status.status === 'preparing'
+        && latest.autoConfirm
+        && queueContext;
+      if (canConfirm) {
+        if (!job.confirmWindowStartedAt) job.confirmWindowStartedAt = Date.now();
+        if (!job.confirmPreparingReset) {
+          // The queue-front attempts may have used their budget before Aternos
+          // actually entered Preparing. This is the real confirmation window.
+          job.confirmPreparingReset = true;
+          job.confirmAttempts = 0;
+          job.lastConfirmAt = 0;
+        }
+        if (!job.queueConfirmed) await tryConfirm();
+        const after = getGuildSettings(link.guildId);
+        const elapsed = Date.now() - job.confirmWindowStartedAt;
+        const retryAvailable = !job.queueConfirmed
+          && after.autoConfirm
+          && elapsed < CONFIRM_WINDOW_MS
+          && job.confirmAttempts < CONFIRM_MAX_ATTEMPTS;
+        if (job.queueConfirmed) {
+          job.queueResolved = true;
+          await editReply(queueConfirmationEmbed(link, status, after, { confirmed: true }), 'confirming|accepted');
+          if (!after.autoStatus) {
+            await finish();
+            return;
+          }
+          return;
+        }
+        if (retryAvailable) {
+          await editReply(queueConfirmationEmbed(link, status, after, { error: job.confirmError }), 'confirming|retry|' + job.confirmAttempts + '|' + job.confirmError);
+          return;
+        }
+        await editReply(queueConfirmationEmbed(link, status, after, { failed: true, error: job.confirmError }), 'confirming|failed|' + job.confirmAttempts);
+        if (!after.autoStatus) {
+          await finish();
+          return;
+        }
+        return;
+      }
+
+      // The queue ended. Without Auto status there is no final notice to wait
+      // for, so turn the queue reply into a starting/failed result and stop.
+      if (!latest.autoStatus || ['offline', 'crashed'].includes(status.status)) {
+        await editReply(queueSettledEmbed(link, status, { confirmed: job.queueConfirmed }), 'settled|' + status.status + '|' + (job.queueConfirmed ? 'yes' : 'no'));
+        await finish();
+        return;
+      }
+      if (!job.queueResolved) {
+        job.queueResolved = true;
+        await editReply(queueSettledEmbed(link, status, { confirmed: job.queueConfirmed }), 'starting|' + (job.queueConfirmed ? 'yes' : 'no'));
+      }
+    } catch (err) {
+      console.warn('[queue] notification check failed: ' + (err?.code || err?.message));
     } finally {
       job.busy = false;
     }
@@ -3016,11 +3432,12 @@ async function startStatusNotification(link, userId, action = 'start', interacti
 
   job.timeout = setTimeout(() => {
     finish().catch(() => {});
-  }, NOTIFY_TIMEOUT_MS);
+  }, WATCH_MAX_TIMEOUT_MS);
   job.timeout.unref?.();
   job.interval = setInterval(() => { tick().catch(() => {}); }, NOTIFY_POLL_MS);
   job.interval.unref?.();
-  setTimeout(() => { tick().catch(() => {}); }, 5_000).unref?.();
+  setTimeout(() => { tick().catch(() => {}); }, 2_000).unref?.();
+  return job;
 }
 
 // Player names on one line each, with the face emoji in front of the name.
@@ -3046,7 +3463,7 @@ const commands = [
   new SlashCommandBuilder().setName('restart').setDescription('Restart your linked Aternos server'),
   new SlashCommandBuilder().setName('status').setDescription('Show the real status of your linked server'),
   new SlashCommandBuilder().setName('players').setDescription('Show players currently on your server'),
-  new SlashCommandBuilder().setName('settings').setDescription('Configure live chat, player heads, and automatic status alerts').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName('settings').setDescription('Configure live chat, player heads, automatic status, and queue confirmation').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName('unlink').setDescription('Remove your linked server and stored session'),
   new SlashCommandBuilder().setName('help').setDescription('Show the bot\'s commands and setup help'),
 ].map((command) => command.toJSON());
@@ -3561,13 +3978,17 @@ class BotManager {
       });
     }
     if (id === 'settings:auto') {
+      return this.componentUpdate(interaction, settingsAutoPanel(interaction.guildId));
+    }
+    if (id === 'settings:autostatus') {
       const current = getGuildSettings(interaction.guildId);
-      const next = updateGuildSettings(interaction.guildId, { autoStatus: !current.autoStatus });
-      if (!next.autoStatus) cancelStartNotificationsForGuild(interaction.guildId);
-      return this.componentUpdate(interaction, {
-        embeds: [settingsEmbed(interaction.guildId)],
-        components: settingsComponents(interaction.guildId),
-      });
+      updateGuildSettings(interaction.guildId, { autoStatus: !current.autoStatus });
+      return this.componentUpdate(interaction, settingsAutoPanel(interaction.guildId));
+    }
+    if (id === 'settings:autoconfirm') {
+      const current = getGuildSettings(interaction.guildId);
+      updateGuildSettings(interaction.guildId, { autoConfirm: !current.autoConfirm });
+      return this.componentUpdate(interaction, settingsAutoPanel(interaction.guildId));
     }
     return this.settingsError(interaction, 'That settings control is not recognized. Run /settings again.');
   }
@@ -3695,6 +4116,9 @@ class BotManager {
     const result = action === 'start' ? await aternos.start(creds) : action === 'stop' ? await aternos.stop(creds) : await aternos.restart(creds);
     invalidateStatus(link.id);
     if (!result.success) return this.reply(interaction, { embeds: [errorEmbed(result.message)] });
+    const settings = getGuildSettings(interaction.guildId);
+    const queueState = action !== 'stop' && result.state?.status === 'queue' ? result.state : null;
+    const queueHint = queueState || (action !== 'stop' && result.state?.queue ? result.state : null);
     if (action === 'stop') {
       stopConsoleForLink(link.id);
       // Stopping is never announced; drop any pending notice for this link.
@@ -3705,11 +4129,25 @@ class BotManager {
       stopConsoleForLink(link.id);
       syncConsoleForLink(link);
       if (action === 'restart' || result.message !== 'already-online') {
-        startStatusNotification(link, interaction.user.id, action, interaction)
+        // This job reports queue progress even when Auto status is off, and
+        // clicks Confirm Now when Auto confirm is enabled.
+        startStatusNotification(link, interaction.user.id, action, interaction, queueHint)
           .catch((err) => console.warn('[console] start notification failed: ' + err.message));
       } else {
         cancelStartNotification(link.id);
       }
+    }
+    // The queue watcher may edit the deferred reply before this initial reply
+    // lands. Clear its last-message key afterwards so the next poll restores
+    // the queue embed instead of being skipped as an unchanged update.
+    const refreshQueueReply = () => {
+      const job = startNotifications.get(String(link.id));
+      if (job) job.lastMessageKey = '';
+    };
+    if (queueState) {
+      await this.reply(interaction, { embeds: [queueStatusEmbed(link, queueState, settings)] });
+      refreshQueueReply();
+      return;
     }
     const message = actionMessage(link, action, { ok: true, note: result.message });
     const colors = { start: 0x10b981, stop: 0xf97316, restart: 0xf59e0b };
@@ -3719,7 +4157,8 @@ class BotManager {
       .setDescription(`${editionAddress(displayAddress(link), link)} is ${message.text}`)
       .setFooter({ text: 'Use /status to follow progress.' })
       .setTimestamp();
-    return this.reply(interaction, { embeds: [embed] });
+    await this.reply(interaction, { embeds: [embed] });
+    refreshQueueReply();
   }
 
   async cmdStatus(interaction) {
@@ -3840,7 +4279,7 @@ class BotManager {
         { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/settings` `/unlink` `/help`' },
         { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
         { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. The chosen server replaces the previous link.' },
-        { name: '3. Server settings', value: 'Administrators can run `/settings` to choose a live chat channel, toggle player heads, and enable automatic start/restart notices.' },
+        { name: '3. Server settings', value: 'Administrators can run `/settings` to choose a live chat channel, toggle player heads, enable automatic start/restart notices, and turn Aternos queue auto-confirm on or off.' },
       )
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });

@@ -2099,7 +2099,7 @@ let appHeadEmojiCatalog = null;
 // New players need one uploaded emoji per skin for a square inline head in a
 // normal text message. Keep a small rolling set so that support never grows
 // without bound and eventually fills the application's emoji slots.
-const HEAD_STORAGE_LIMIT = Math.max(8, Math.min(2000, Number(process.env.HEAD_STORAGE_LIMIT) || 64));
+const HEAD_STORAGE_LIMIT = Math.max(8, Math.min(2000, Number(process.env.HEAD_STORAGE_LIMIT) || 167));
 const appHeadEmojiObjects = new Map();
 let headPruneRunning = false;
 

@@ -2885,60 +2885,49 @@ function consoleChatLine(chat, showHeads, guildId) {
   return (prefix + '**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
 }
 
-function chunkConsoleChats(chats, showHeads, guildId) {
-  const chunks = [];
-  let chunk = [];
+// A batch is split by the exact lines that will be sent, so heads uploaded for
+// one player never push a near-limit message over Discord's 2000 characters.
+function consoleChatBatches(chats, showHeads, guildId) {
+  const batches = [];
+  let lines = [];
   let length = 0;
   for (const chat of chats) {
-    const lineLength = consoleChatLine(chat, showHeads, guildId).length;
-    const nextLength = length + (chunk.length ? 1 : 0) + lineLength;
-    if (chunk.length && nextLength > 1900) {
-      chunks.push(chunk);
-      chunk = [];
+    const line = consoleChatLine(chat, showHeads, guildId);
+    const nextLength = length + (lines.length ? 1 : 0) + line.length;
+    if (lines.length && nextLength > 2000) {
+      batches.push(lines);
+      lines = [];
       length = 0;
     }
-    chunk.push(chat);
-    length += (chunk.length > 1 ? 1 : 0) + lineLength;
+    lines.push(line);
+    length += (lines.length > 1 ? 1 : 0) + line.length;
   }
-  if (chunk.length) chunks.push(chunk);
-  return chunks;
+  if (lines.length) batches.push(lines);
+  return batches;
 }
 
-function consoleChatContent(chunk, showHeads, guildId) {
-  // A head added after the first send can push a near-limit batch over
-  // Discord's 2000-character cap. Keep every chat line and use plain names
-  // for that batch instead of truncating the last message.
-  const plain = chunk.map((chat) => consoleChatLine(chat, false, guildId)).join('\n').slice(0, 2000);
-  if (!showHeads) return plain;
-  const headed = chunk.map((chat) => consoleChatLine(chat, true, guildId)).join('\n');
-  return headed.length <= 2000 ? headed : plain;
-}
+// A head is uploaded before the first chat line that needs it, so the message
+// is sent complete; it is never sent and then edited. Only the newest heads
+// are kept (HEAD_STORAGE_LIMIT) and older ones are deleted again.
+const HEAD_PREPARE_TIMEOUT_MS = 2_500;
+// Chat can wait a little for a face to appear in full. Command replies must
+// never stall on the skin hosts, so they give up quickly and fall back to names.
+const HEAD_PREPARE_COMMAND_TIMEOUT_MS = 1_200;
 
-async function refreshConsoleChatHeads(link, sent, client = activeClient, uploader = syncHeadEmojis) {
-  if (!sent.length || !client) return;
-  const latest = getGuildSettings(link.guildId);
-  if (!latest.playerHeads) return;
-
-  const names = [...new Set(sent
-    .flatMap((item) => item.chunk)
-    .map((chat) => cleanPlayerName(chat.player))
-    .filter(Boolean))]
-    .filter((name) => !headEmoji(name, link.guildId));
+async function prepareConsoleChatHeads(chats, guildId, client = activeClient, uploader = syncHeadEmojis, timeoutMs = HEAD_PREPARE_TIMEOUT_MS) {
+  if (!client) return;
+  const names = [...new Set(chats.map((chat) => cleanPlayerName(chat.player)).filter(Boolean))]
+    .filter((name) => !headEmoji(name, guildId));
   if (!names.length) return;
-
-  const guild = client.guilds.cache.get(String(link.guildId)) || null;
-  await Promise.all(names.map((name) => ensureHeadEmoji(name, link.guildId, guild, client, uploader)));
-
-  const settings = getGuildSettings(link.guildId);
-  if (!settings.playerHeads) return;
-  for (const item of sent) {
-    if (!item.message || item.message.deleted) continue;
-    const content = consoleChatContent(item.chunk, settings.playerHeads, link.guildId);
-    if (content === item.content) continue;
-    await item.message.edit({ content, allowedMentions: { parse: [] } }).catch((err) => {
-      if (err?.code !== 10008) console.warn('[console] could not add chat head: ' + (err?.message || err));
-    });
-  }
+  const guild = client.guilds.cache.get(String(guildId)) || null;
+  const work = Promise.all(names.map((name) => ensureHeadEmoji(name, guildId, guild, client, uploader)));
+  let timer = null;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+  });
+  await Promise.race([work, deadline]);
+  clearTimeout(timer);
 }
 
 async function relayConsoleChats(link, chats) {
@@ -2953,16 +2942,22 @@ async function relayConsoleChats(link, chats) {
   const latest = getGuildSettings(link.guildId);
   if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id) return;
 
-  const chunks = chunkConsoleChats(chats, latest.playerHeads, link.guildId);
-  const sent = [];
-  for (const chunk of chunks) {
-    const content = consoleChatContent(chunk, latest.playerHeads, link.guildId);
-    const message = await channel.send({ content, allowedMentions: { parse: [] } });
-    rememberSentChats(link, channel.id, chunk);
-    sent.push({ chunk, content, message });
+  let showHeads = latest.playerHeads;
+  if (showHeads) {
+    await prepareConsoleChatHeads(chats, link.guildId).catch((err) => {
+      console.warn('[console] could not prepare chat heads: ' + (err?.message || err));
+    });
   }
-  if (latest.playerHeads && sent.length) {
-    void refreshConsoleChatHeads(link, sent).catch((err) => console.warn('[console] could not refresh chat heads: ' + (err?.message || err)));
+  if (getLink(link.id) !== link) return;
+  showHeads = getGuildSettings(link.guildId).playerHeads;
+  const batches = consoleChatBatches(chats, showHeads, link.guildId);
+  let index = 0;
+  for (const lines of batches) {
+    const content = lines.join('\n');
+    await channel.send({ content, allowedMentions: { parse: [] } });
+    const chunk = chats.slice(index, index + lines.length);
+    index += lines.length;
+    rememberSentChats(link, channel.id, chunk);
   }
 }
 
@@ -4508,6 +4503,9 @@ class BotManager {
         .setDescription('Lots of users are checking servers right now. Please try again in a few seconds.')] });
     }
     const settings = getGuildSettings(interaction.guildId);
+    if (settings.playerHeads && status.online && status.players?.list?.length) {
+      await prepareConsoleChatHeads(status.players.list.map((name) => ({ player: name })), interaction.guildId, activeClient, syncHeadEmojis, HEAD_PREPARE_COMMAND_TIMEOUT_MS);
+    }
     const embed = statusEmbed(link, status, interaction.guildId, settings.playerHeads);
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
@@ -4567,6 +4565,9 @@ class BotManager {
     }
     const list = status.players?.list || [];
     const settings = getGuildSettings(interaction.guildId);
+    if (settings.playerHeads && list.length) {
+      await prepareConsoleChatHeads(list.map((name) => ({ player: name })), interaction.guildId, activeClient, syncHeadEmojis, HEAD_PREPARE_COMMAND_TIMEOUT_MS);
+    }
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle('👥 Players')

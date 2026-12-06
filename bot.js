@@ -3578,13 +3578,37 @@ function onlineNoticeKey(userId, channelId) {
 async function deleteOnlineNoticeKey(key) {
   const previous = onlineNotices.get(key);
   onlineNotices.delete(key);
-  if (!previous?.message?.delete) return;
-  try {
-    await previous.message.delete();
-  } catch (err) {
-    if (![10008, 10015, 50027].includes(Number(err?.code))) {
-      console.warn('[console] could not remove an old online notice: ' + (err?.code || err?.message));
+  if (!previous) return;
+
+  let lastError = null;
+  // Ephemeral follow-ups cannot be deleted through the channel API; Discord
+  // only accepts the interaction webhook route. Use the token captured when
+  // the notice was sent, like deletePreviousReply does.
+  const age = Date.now() - Number(previous.at || 0);
+  if (previous.applicationId && previous.token && previous.messageId && age < 14.5 * 60_000) {
+    const rest = activeClient?.rest;
+    if (rest) {
+      try {
+        await rest.delete(
+          `/webhooks/${previous.applicationId}/${previous.token}/messages/${previous.messageId}`,
+          { auth: false },
+        );
+        return;
+      } catch (err) {
+        lastError = err;
+      }
     }
+  }
+  if (previous.message?.delete) {
+    try {
+      await previous.message.delete();
+      return;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  if (lastError && ![10008, 10015, 50027].includes(Number(lastError?.code))) {
+    console.warn('[console] could not remove an old online notice: ' + (lastError?.code || lastError?.message));
   }
 }
 
@@ -3598,11 +3622,27 @@ function deleteOnlineNoticeForUser(userId, channelId) {
   return deleteOnlineNoticeKey(onlineNoticeKey(userId, channelId));
 }
 
-function rememberOnlineNotice(linkId, userId, channelId, message) {
-  if (!message?.delete) return;
+function rememberOnlineNotice(linkId, userId, channelId, message, interaction = null) {
+  const messageId = message?.id
+    || message?.message?.id
+    || message?.resource?.message?.id
+    || null;
+  const applicationId = interaction?.applicationId
+    || interaction?.client?.application?.id
+    || activeClient?.application?.id
+    || null;
+  const token = interaction?.token || null;
+  if (!message?.delete && !(messageId && applicationId && token)) return;
   const key = onlineNoticeKey(userId, channelId);
   void deleteOnlineNoticeKey(key).catch(() => {});
-  onlineNotices.set(key, { linkId: String(linkId), message, at: Date.now() });
+  onlineNotices.set(key, {
+    linkId: String(linkId),
+    message,
+    messageId,
+    applicationId,
+    token,
+    at: Date.now(),
+  });
   while (onlineNotices.size > ONLINE_NOTICE_LIMIT) {
     const oldest = onlineNotices.keys().next().value;
     void deleteOnlineNoticeKey(oldest).catch(() => {});
@@ -3815,8 +3855,8 @@ async function startStatusNotification(link, userId, action = 'start', interacti
           await deleteOnlineNoticesForLink(link.id);
           if (job.interaction) {
             try {
-              const notice = await job.interaction.followUp({ ...payload, flags: EPHEMERAL });
-              rememberOnlineNotice(link.id, job.userId, job.interaction.channelId, notice);
+              const notice = await job.interaction.followUp({ ...payload, flags: EPHEMERAL, fetchReply: true });
+              rememberOnlineNotice(link.id, job.userId, job.interaction.channelId, notice, job.interaction);
               await job.interaction.deleteReply().catch(() => {});
               return;
             } catch (err) {
@@ -4288,7 +4328,7 @@ class BotManager {
   async deletePreviousReply(interaction) {
     // A final "Join now!" notice is a separate ephemeral follow-up, so it is
     // not covered by lastReplies. Drop it when the same person runs a command.
-    void deleteOnlineNoticeForUser(interaction.user?.id, interaction.channelId).catch(() => {});
+    await deleteOnlineNoticeForUser(interaction.user?.id, interaction.channelId).catch(() => {});
     const key = this.replyKey(interaction);
     const previous = this.lastReplies.get(key);
     this.lastReplies.delete(key);

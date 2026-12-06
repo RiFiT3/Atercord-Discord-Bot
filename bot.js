@@ -1245,7 +1245,9 @@ class AternosClient {
       const page = await this.fetchPage(creds).catch(() => null);
       const state = page?.state?.status || '';
       if (['offline', 'crashed', 'stopping', 'saving'].includes(state)) {
-        return { success: true, message: '', state: page.state };
+        // A stop on an already stopped server should say so, not "Stopping".
+        const message = state === 'offline' || state === 'crashed' ? 'already-offline' : '';
+        return { success: true, message, state: page.state };
       }
       last = await this.runAction(creds, 'stop').catch((err) => ({
         success: false,
@@ -1263,6 +1265,17 @@ class AternosClient {
     return last || { success: false, message: 'Aternos did not accept the stop request. Try again in a moment.' };
   }
   async restart(creds) {
+    // /restart on a stopped server should start it, not fail or go through a
+    // pointless stop. This also lets the command say "Starting" truthfully.
+    const before = await this.fetchPage(creds).catch(() => null);
+    const status = before?.state?.status || '';
+    if (status === 'offline' || status === 'crashed') {
+      const started = await this.runAction(creds, 'start').catch((err) => ({
+        success: false,
+        message: err?.message || 'Start failed.',
+      }));
+      return { ...started, effectiveAction: 'start' };
+    }
     // Some Aternos servers reject /restart even though stop + start works.
     // Never let a thrown restart request skip that fallback.
     let direct;
@@ -3551,6 +3564,51 @@ function stopAllConsoles() {
 // Automatic start notifications
 // ---------------------------------------------------------------------------
 const startNotifications = new Map();
+
+// Online notices are ephemeral follow-ups, so Discord keeps them on screen
+// until they are deleted. Remember the latest one per person/channel and per
+// server so an older "Join now!" cannot survive the next command.
+const onlineNotices = new Map();
+const ONLINE_NOTICE_LIMIT = 200;
+
+function onlineNoticeKey(userId, channelId) {
+  return String(userId || 'unknown') + ':' + String(channelId || 'dm');
+}
+
+async function deleteOnlineNoticeKey(key) {
+  const previous = onlineNotices.get(key);
+  onlineNotices.delete(key);
+  if (!previous?.message?.delete) return;
+  try {
+    await previous.message.delete();
+  } catch (err) {
+    if (![10008, 10015, 50027].includes(Number(err?.code))) {
+      console.warn('[console] could not remove an old online notice: ' + (err?.code || err?.message));
+    }
+  }
+}
+
+async function deleteOnlineNoticesForLink(linkId) {
+  for (const [key, entry] of [...onlineNotices]) {
+    if (String(entry.linkId) === String(linkId)) await deleteOnlineNoticeKey(key);
+  }
+}
+
+function deleteOnlineNoticeForUser(userId, channelId) {
+  return deleteOnlineNoticeKey(onlineNoticeKey(userId, channelId));
+}
+
+function rememberOnlineNotice(linkId, userId, channelId, message) {
+  if (!message?.delete) return;
+  const key = onlineNoticeKey(userId, channelId);
+  void deleteOnlineNoticeKey(key).catch(() => {});
+  onlineNotices.set(key, { linkId: String(linkId), message, at: Date.now() });
+  while (onlineNotices.size > ONLINE_NOTICE_LIMIT) {
+    const oldest = onlineNotices.keys().next().value;
+    void deleteOnlineNoticeKey(oldest).catch(() => {});
+  }
+}
+
 const NOTIFY_POLL_MS = 8_000;
 const NOTIFY_TIMEOUT_MS = 30 * 60_000;
 
@@ -3620,6 +3678,7 @@ async function startStatusNotification(link, userId, action = 'start', interacti
   // them together avoids two status polls every few seconds and lets a queue
   // confirmation still be reported when Auto status is off.
   cancelStartNotification(link.id);
+  void deleteOnlineNoticesForLink(link.id).catch(() => {});
   const job = {
     linkId: link.id,
     userId,
@@ -3750,12 +3809,14 @@ async function startStatusNotification(link, userId, action = 'start', interacti
           const edition = editionEmojiMarkup(serverEdition({ ...link, ...status }));
           const content = onlineNoticeContent(job.userId, edition, address, left);
           const payload = { content, allowedMentions: { users: [job.userId] } };
-          // Only the person who ran /start or /restart should see this. Deliver
-          // the final notice as an ephemeral follow-up, then remove the command
-          // reply.
+          // Only the person who ran /start or /restart should see this. Remove
+          // any older notice for this server first, then deliver the final
+          // notice as an ephemeral follow-up and remove the command reply.
+          await deleteOnlineNoticesForLink(link.id);
           if (job.interaction) {
             try {
-              await job.interaction.followUp({ ...payload, flags: EPHEMERAL });
+              const notice = await job.interaction.followUp({ ...payload, flags: EPHEMERAL });
+              rememberOnlineNotice(link.id, job.userId, job.interaction.channelId, notice);
               await job.interaction.deleteReply().catch(() => {});
               return;
             } catch (err) {
@@ -3765,11 +3826,10 @@ async function startStatusNotification(link, userId, action = 'start', interacti
           // If the interaction token has expired, a DM is still private.
           const user = activeClient?.users?.cache?.get(job.userId)
             || await activeClient?.users?.fetch(job.userId).catch(() => null);
-          const sent = user
-            ? await user.send(payload).then(() => true).catch(() => false)
-            : false;
-          if (!sent) console.warn('[console] could not deliver the online notice to ' + job.userId + '.');
-          if (sent && job.interaction) await job.interaction.deleteReply().catch(() => {});
+          const dm = user ? await user.send(payload).catch(() => null) : null;
+          if (dm) rememberOnlineNotice(link.id, job.userId, 'dm', dm);
+          else console.warn('[console] could not deliver the online notice to ' + job.userId + '.');
+          if (dm && job.interaction) await job.interaction.deleteReply().catch(() => {});
           return;
         }
         if (job.queueSeen) await editReply(queueSettledEmbed(link, status, { online: true }), 'online');
@@ -4226,6 +4286,9 @@ class BotManager {
   // the same channel. Older than the 15-minute token lifetime means it can no
   // longer be deleted and is simply forgotten.
   async deletePreviousReply(interaction) {
+    // A final "Join now!" notice is a separate ephemeral follow-up, so it is
+    // not covered by lastReplies. Drop it when the same person runs a command.
+    void deleteOnlineNoticeForUser(interaction.user?.id, interaction.channelId).catch(() => {});
     const key = this.replyKey(interaction);
     const previous = this.lastReplies.get(key);
     this.lastReplies.delete(key);
@@ -4554,21 +4617,24 @@ class BotManager {
     invalidateStatus(link.id);
     if (!result.success) return this.reply(interaction, { embeds: [errorEmbed(result.message)] });
     const settings = getGuildSettings(interaction.guildId);
-    const queueState = action !== 'stop' && result.state?.status === 'queue' ? result.state : null;
-    const queueHint = queueState || (action !== 'stop' && result.state?.queue ? result.state : null);
+    const effectiveAction = result.effectiveAction || action;
+    const queueState = effectiveAction !== 'stop' && result.state?.status === 'queue' ? result.state : null;
+    const queueHint = queueState || (effectiveAction !== 'stop' && result.state?.queue ? result.state : null);
     if (action === 'stop') {
       stopConsoleForLink(link.id);
-      // Stopping is never announced; drop any pending notice for this link.
+      // Stopping is never announced; drop any pending notice for this link and
+      // remove the old "Join now!" notice from a previous start.
       cancelStartNotification(link.id);
+      void deleteOnlineNoticesForLink(link.id).catch(() => {});
     } else {
       // A socket opened while the server was offline can be stale. Force a
       // fresh console connection whenever a server is started or restarted.
       stopConsoleForLink(link.id);
       syncConsoleForLink(link);
-      if (action === 'restart' || result.message !== 'already-online') {
+      if (effectiveAction === 'restart' || result.message !== 'already-online') {
         // This job reports queue progress even when Auto status is off, and
         // clicks Confirm Now when Auto confirm is enabled.
-        startStatusNotification(link, interaction.user.id, action, interaction, queueHint)
+        startStatusNotification(link, interaction.user.id, effectiveAction, interaction, queueHint)
           .catch((err) => console.warn('[console] start notification failed: ' + err.message));
       } else {
         cancelStartNotification(link.id);
@@ -4586,11 +4652,11 @@ class BotManager {
       refreshQueueReply();
       return;
     }
-    const message = actionMessage(link, action, { ok: true, note: result.message });
+    const message = actionMessage(link, effectiveAction, { ok: true, note: result.message });
     const colors = { start: 0x10b981, stop: 0xf97316, restart: 0xf59e0b };
     const embed = new EmbedBuilder()
-      .setColor(colors[action])
-      .setTitle(`${actionEmoji(action)} ${message.title}`)
+      .setColor(colors[effectiveAction] || colors.start)
+      .setTitle(`${actionEmoji(effectiveAction)} ${message.title}`)
       .setDescription(`${editionAddress(displayAddress(link), link)} is ${message.text}`)
       .setFooter({ text: 'Use /status to follow progress.' })
       .setTimestamp();

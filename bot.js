@@ -2172,7 +2172,7 @@ function settingsChannelPanel(guildId) {
     embeds: [new EmbedBuilder()
       .setColor(0x6366f1)
       .setTitle('💬 Live Chat Channel')
-      .setDescription('Pick a text or announcement channel. Player chats from the Aternos server console are sent there.\n\nAuto status starting notices also use this channel.')],
+      .setDescription('Pick a text or announcement channel. Player chats from the Aternos server console are sent there.\n\nAuto status uses this channel if the starter\'s DMs are closed.')],
     components: [
       new ActionRowBuilder().addComponents(select),
       actions,
@@ -2711,7 +2711,6 @@ function cancelStartNotification(linkId) {
   if (job.timeout) clearTimeout(job.timeout);
   if (job.interval) clearInterval(job.interval);
   startNotifications.delete(String(linkId));
-  if (job.startingMessage) job.startingMessage.delete().catch(() => {});
 }
 
 function cancelStartNotificationsForGuild(guildId) {
@@ -2731,8 +2730,8 @@ async function startStatusNotification(link, userId, action = 'start') {
   const settings = getGuildSettings(link.guildId);
   if (!settings.autoStatus || !settings.liveChatChannelId || !activeClient) return;
 
-  // Register the job before the first await so /stop, /unlink, or a settings
-  // change can cancel it while the channel or notice is still being fetched.
+  // Register the job immediately so /stop, /unlink, or a settings change can
+  // cancel it before the first status poll.
   cancelStartNotification(link.id);
   const job = {
     linkId: link.id,
@@ -2740,7 +2739,6 @@ async function startStatusNotification(link, userId, action = 'start') {
     userId,
     action: action === 'restart' ? 'restart' : 'start',
     sawOffline: false,
-    startingMessage: null,
     startedAt: Date.now(),
     timeout: null,
     interval: null,
@@ -2748,44 +2746,13 @@ async function startStatusNotification(link, userId, action = 'start') {
   };
   startNotifications.set(String(link.id), job);
 
-  const channel = await notificationChannel(link).catch(() => null);
-  const stillWanted = () => startNotifications.get(String(link.id)) === job;
-  if (!channel || !stillWanted()) {
-    if (stillWanted()) startNotifications.delete(String(link.id));
-    return;
-  }
-  const current = getGuildSettings(link.guildId);
-  if (!current.autoStatus || current.liveChatChannelId !== job.channelId) {
-    startNotifications.delete(String(link.id));
-    return;
-  }
-
   const address = displayAddress(link);
-  const verb = job.action === 'restart' ? 'restarting' : 'starting';
-  let startingMessage;
-  try {
-    startingMessage = await channel.send({
-      content: '⏳ <@' + userId + '> is ' + verb + ' **' + address + '**.',
-      allowedMentions: { users: [userId] },
-    });
-  } catch (err) {
-    if (stillWanted()) startNotifications.delete(String(link.id));
-    console.warn('[console] could not post starting notice: ' + err.message);
-    return;
-  }
-  if (!stillWanted()) {
-    await startingMessage.delete().catch(() => {});
-    return;
-  }
-  job.startingMessage = startingMessage;
-  job.startedAt = Date.now();
 
-  const finish = async ({ deleteStarting = false } = {}) => {
+  const finish = async () => {
     if (startNotifications.get(String(link.id)) !== job) return false;
     startNotifications.delete(String(link.id));
     if (job.timeout) clearTimeout(job.timeout);
     if (job.interval) clearInterval(job.interval);
-    if (deleteStarting) await job.startingMessage?.delete().catch(() => {});
     return true;
   };
 
@@ -2795,11 +2762,11 @@ async function startStatusNotification(link, userId, action = 'start') {
     try {
       const now = getGuildSettings(link.guildId);
       if (!now.autoStatus || now.liveChatChannelId !== job.channelId) {
-        await finish({ deleteStarting: true });
+        await finish();
         return;
       }
       if (Date.now() - job.startedAt > NOTIFY_TIMEOUT_MS) {
-        await finish({ deleteStarting: true });
+        await finish();
         return;
       }
       const status = await getLinkStatus(link, { force: true }).catch(() => null);
@@ -2807,11 +2774,11 @@ async function startStatusNotification(link, userId, action = 'start') {
       // The channel or toggle may have changed while the status request was in flight.
       const latest = getGuildSettings(link.guildId);
       if (!latest.autoStatus || latest.liveChatChannelId !== job.channelId) {
-        await finish({ deleteStarting: true });
+        await finish();
         return;
       }
       if (status.errorCode === 'INVALID_SESSION') {
-        await finish({ deleteStarting: true });
+        await finish();
         return;
       }
       if (!status.online) {
@@ -2829,21 +2796,15 @@ async function startStatusNotification(link, userId, action = 'start') {
       const content = onlineNoticeContent(job.userId, edition, address, left);
       const payload = { content, allowedMentions: { users: [job.userId] } };
       // Keep the final notice private to the person who started the server.
-      // If their DMs are closed, fall back to editing the public starting notice
-      // so the update is not lost.
+      // If their DMs are closed, post it in the configured channel instead.
       const user = activeClient?.users?.cache?.get(job.userId)
         || await activeClient?.users?.fetch(job.userId).catch(() => null);
       const sent = user
         ? await user.send(payload).then(() => true).catch(() => false)
         : false;
-      if (sent) {
-        await job.startingMessage?.delete().catch(() => {});
-        return;
-      }
-      const edited = job.startingMessage
-        ? await job.startingMessage.edit(payload).then(() => true).catch(() => false)
-        : false;
-      if (!edited) {
+      if (sent) return;
+      const channel = await notificationChannel(link).catch(() => null);
+      if (channel) {
         await channel.send(payload).catch((err) => console.warn('[console] could not post online notice: ' + err.message));
       }
     } finally {
@@ -2852,7 +2813,7 @@ async function startStatusNotification(link, userId, action = 'start') {
   };
 
   job.timeout = setTimeout(() => {
-    finish({ deleteStarting: true }).catch(() => {});
+    finish().catch(() => {});
   }, NOTIFY_TIMEOUT_MS);
   job.timeout.unref?.();
   job.interval = setInterval(() => { tick().catch(() => {}); }, NOTIFY_POLL_MS);

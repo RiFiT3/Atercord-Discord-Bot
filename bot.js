@@ -1957,8 +1957,8 @@ function statusEmbed(link, status, guildId = null, showHeads = true) {
   const version = cleanVersion(status.version || '');
   if (software || version) embed.addFields({ name: 'Software', value: `${software || 'Java'} ${version}`.trim(), inline: true });
   if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
-  if (status.online && status.players?.list?.length) {
-    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list, guildId, showHeads).join('\n').slice(0, 1000) });
+  if (status.online && status.players?.list?.length && !showHeads) {
+    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list).join('\n').slice(0, 1000) });
   }
   if (status.motd) embed.addFields({ name: 'MOTD', value: status.motd.slice(0, 1000) });
   embed.setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` });
@@ -2607,6 +2607,144 @@ function shouldStreamLiveChat(link) {
   return Boolean(getGuildSettings(link.guildId).liveChatChannelId);
 }
 
+// ---------------------------------------------------------------------------
+// Live chat replay guard
+// ---------------------------------------------------------------------------
+// Aternos replays the recent console buffer whenever a console stream starts.
+// Without a guard, restarting the bot reposts chat that was already sent (and
+// may have been deleted from Discord). Keep a tiny per-channel fingerprint of
+// the last forwarded lines so a restart can skip exactly the replayed prefix,
+// then return to normal live forwarding. No chat text is written to disk.
+const CHAT_HISTORY_FILE = process.env.CHAT_HISTORY_FILE || path.join(process.cwd(), 'atercord-chat-history.json');
+const CHAT_HISTORY_LIMIT = 40;
+const CHAT_REPLAY_ANCHOR_LINES = 12;
+const CHAT_REPLAY_MAX_MS = 4_000;
+let chatHistoryWriteTimer = null;
+let chatHistoryWriteWarned = false;
+let chatHistoryDirty = false;
+
+function chatHistoryKey(link, channelId) {
+  const server = canonicalAddress(link?.serverAddress) || String(link?.id || '');
+  const guild = String(link?.guildId || '');
+  const channel = String(channelId || '');
+  if (!server || !channel) return '';
+  return guild + ':' + server + ':' + channel;
+}
+
+function chatLineHash(chat) {
+  return createHash('sha1')
+    .update(String(chat?.player || '') + '\u0000' + String(chat?.message || ''))
+    .digest('hex')
+    .slice(0, 24);
+}
+
+function readChatHistoryFile() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CHAT_HISTORY_FILE, 'utf8'));
+    const source = parsed?.channels && typeof parsed.channels === 'object' ? parsed.channels : {};
+    const result = new Map();
+    for (const [key, value] of Object.entries(source)) {
+      if (typeof key !== 'string' || !Array.isArray(value)) continue;
+      const hashes = value.filter((hash) => typeof hash === 'string' && /^[a-f0-9]{16,64}$/.test(hash)).slice(-CHAT_HISTORY_LIMIT);
+      if (hashes.length) result.set(key, hashes);
+    }
+    return result;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') console.warn('[console] could not read ' + CHAT_HISTORY_FILE + ': ' + err.message);
+    return new Map();
+  }
+}
+
+const chatHistory = readChatHistoryFile();
+
+function saveChatHistoryFile() {
+  if (!chatHistoryDirty) return;
+  if (chatHistoryWriteTimer) {
+    clearTimeout(chatHistoryWriteTimer);
+    chatHistoryWriteTimer = null;
+  }
+  const temporary = CHAT_HISTORY_FILE + '.' + process.pid + '.tmp';
+  try {
+    const payload = { savedAt: Date.now(), channels: Object.fromEntries(chatHistory) };
+    fs.writeFileSync(temporary, JSON.stringify(payload), { mode: 0o600 });
+    fs.renameSync(temporary, CHAT_HISTORY_FILE);
+    chatHistoryDirty = false;
+  } catch (err) {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+    if (!chatHistoryWriteWarned) {
+      chatHistoryWriteWarned = true;
+      console.warn('[console] could not write ' + CHAT_HISTORY_FILE + ': ' + err.message);
+    }
+  }
+}
+
+function scheduleChatHistorySave() {
+  chatHistoryDirty = true;
+  if (chatHistoryWriteTimer) return;
+  chatHistoryWriteTimer = setTimeout(saveChatHistoryFile, 750);
+  chatHistoryWriteTimer.unref?.();
+}
+
+process.once('exit', saveChatHistoryFile);
+
+function recentChatHashes(link, channelId) {
+  const key = chatHistoryKey(link, channelId);
+  return key ? (chatHistory.get(key) || []).slice() : [];
+}
+
+function rememberSentChats(link, channelId, chats) {
+  const key = chatHistoryKey(link, channelId);
+  if (!key || !chats?.length) return;
+  const hashes = chatHistory.get(key) || [];
+  for (const chat of chats) hashes.push(chatLineHash(chat));
+  chatHistory.set(key, hashes.slice(-CHAT_HISTORY_LIMIT));
+  while (chatHistory.size > 100) chatHistory.delete(chatHistory.keys().next().value);
+  scheduleChatHistorySave();
+}
+
+function stopConsoleReplayGate(state) {
+  if (!state) return;
+  if (state.replayTimer) clearTimeout(state.replayTimer);
+  state.replayTimer = null;
+  state.replayGate = null;
+}
+
+function beginConsoleReplayGate(state) {
+  if (!state || state.closed || state.replayGate) return;
+  const channelId = getGuildSettings(state.link.guildId).liveChatChannelId;
+  const stored = recentChatHashes(state.link, channelId);
+  // A short anchor could match an ordinary repeated line. With fewer than three
+  // saved lines there is nothing reliable to match, so use the time window.
+  const anchor = stored.length >= 3 ? stored.slice(-CHAT_REPLAY_ANCHOR_LINES) : [];
+  state.replayGate = { anchor, seen: [] };
+  state.replayTimer = setTimeout(() => {
+    state.replayTimer = null;
+    // The backlog has had its chance. Drop the buffered history and switch to
+    // live forwarding instead of leaving live chat stuck forever.
+    state.replayGate = null;
+  }, CHAT_REPLAY_MAX_MS);
+  state.replayTimer.unref?.();
+}
+
+function acceptConsoleChat(state, chat) {
+  const gate = state?.replayGate;
+  if (!gate) return true;
+  const hash = chatLineHash(chat);
+  gate.seen.push(hash);
+  if (gate.seen.length > 400) gate.seen.splice(0, gate.seen.length - 400);
+  const anchor = gate.anchor || [];
+  if (anchor.length && gate.seen.length >= anchor.length) {
+    const tail = gate.seen.slice(-anchor.length);
+    if (tail.every((value, index) => value === anchor[index])) {
+      // Everything up to and including the last line the bot sent is history.
+      // The next packet is live chat, so do not forward this one.
+      stopConsoleReplayGate(state);
+      return false;
+    }
+  }
+  return false;
+}
+
 function startConsoleKeepalive(state) {
   if (!state || state.closed || state.keepaliveTimer) return;
   state.keepaliveTimer = setInterval(() => {
@@ -2688,59 +2826,51 @@ function parsePlayerJoin(line) {
   return match ? cleanPlayerName(match[1]) : '';
 }
 
-function prewarmConsoleHead(link, player) {
-  if (!player || !shouldStreamLiveChat(link) || getLink(link.id) !== link || !activeClient) return;
-  if (!getGuildSettings(link.guildId).playerHeads) return;
-  const guild = activeClient.guilds.cache.get(link.guildId) || null;
-  // Upload the face while the player is walking in, before their first chat
-  // line. This is the main way the first message gets its real head directly.
-  ensureHeadEmoji(player, link.guildId, guild).catch(() => {});
-}
-
-// Players who were already online before the bot restarted never send a join
-// line. Fetch the current player list once when live chat starts so their
-// faces are ready before the first message instead of falling back to 👤.
-const liveHeadPrewarmAt = new Map();
-function prewarmLiveChatHeads(link) {
-  if (!link?.guildId || !shouldStreamLiveChat(link) || !activeClient) return;
-  if (!getGuildSettings(link.guildId).playerHeads) return;
-  const now = Date.now();
-  if (now - (liveHeadPrewarmAt.get(link.id) || 0) < 5 * 60_000) return;
-  liveHeadPrewarmAt.set(link.id, now);
-  const guild = activeClient.guilds.cache.get(link.guildId) || null;
-  getLinkStatus(link, { force: true })
-    .then((status) => {
-      const names = status?.players?.list || [];
-      if (!names.length || !activeClient) return null;
-      if (!getGuildSettings(link.guildId).playerHeads) return null;
-      return syncHeadEmojis(activeClient, names, activeClient.token, guild);
-    })
-    .catch(() => {});
-}
-
 const CONSOLE_CHAT_BATCH_MS = 45;
 const CONSOLE_CHAT_BATCH_MAX_MS = 220;
 const CONSOLE_CHAT_BATCH_SIZE = 20;
 const CONSOLE_CHAT_BACKLOG = 200;
-// Wait just long enough for a warm upload. If the skin host is slow, send the
-// chat immediately and edit the head in as soon as it is ready.
-const CONSOLE_HEADS_WAIT_MS = 250;
 
-function consoleChatLine(chat, showHeads, guildId) {
-  const prefix = showHeads ? ((headEmoji(chat.player, guildId) || '👤') + ' ') : '';
-  return (prefix + '**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
+// Discord renders an embed author icon from any public HTTPS image. Using the
+// skin host directly avoids storing one emoji per player (which slowly fills
+// the application/guild emoji slots and counts as uploaded storage).
+function playerHeadImage(name) {
+  const clean = cleanPlayerName(name);
+  return clean ? 'https://mc-heads.net/avatar/' + encodeURIComponent(clean) + '/64' : '';
 }
 
-function chunkConsoleChats(chats, showHeads, guildId) {
+function playerHeadEmbed(name, description = 'Online') {
+  const clean = cleanPlayerName(name) || 'Player';
+  const embed = new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setAuthor({ name: clean })
+    .setDescription(String(description || 'Online').slice(0, 256));
+  const iconURL = playerHeadImage(clean);
+  if (iconURL) embed.setAuthor({ name: clean, iconURL });
+  return embed;
+}
+
+function consoleChatEmbed(chat) {
+  const name = cleanPlayerName(chat.player) || 'Player';
+  const embed = new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setAuthor({ name })
+    .setDescription(String(chat.message || '…').slice(0, 4096));
+  const iconURL = playerHeadImage(name);
+  if (iconURL) embed.setAuthor({ name, iconURL });
+  return embed;
+}
+
+function consoleChatLine(chat) {
+  return ('**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
+}
+
+function chunkConsoleChats(chats) {
   const chunks = [];
   let chunk = [];
   let length = 0;
   for (const chat of chats) {
-    // Reserve room for a real custom-emoji token. The first send may use the
-    // 2-character 👤 fallback, but the edit after a skin upload grows every
-    // prefix by roughly 50 characters. Without this reserve a full batch could
-    // be sliced at 2000 characters on edit and silently lose the last line.
-    const lineLength = consoleChatLine(chat, showHeads, guildId).length + (showHeads ? 60 : 0);
+    const lineLength = consoleChatLine(chat).length;
     const nextLength = length + (chunk.length ? 1 : 0) + lineLength;
     if (chunk.length && nextLength > 1900) {
       chunks.push(chunk);
@@ -2754,6 +2884,27 @@ function chunkConsoleChats(chats, showHeads, guildId) {
   return chunks;
 }
 
+function chunkConsoleChatEmbeds(chats) {
+  // Discord limits one message to ten embeds and 6000 characters across all
+  // embed text. A full Minecraft chat line can be 1200 characters, so ten
+  // embeds would otherwise be rejected and the whole batch lost.
+  const chunks = [];
+  let chunk = [];
+  let length = 0;
+  for (const chat of chats) {
+    const size = String(chat.player || '').length + String(chat.message || '').length + 40;
+    if (chunk.length && (chunk.length >= 10 || length + size > 5500)) {
+      chunks.push(chunk);
+      chunk = [];
+      length = 0;
+    }
+    chunk.push(chat);
+    length += size;
+  }
+  if (chunk.length) chunks.push(chunk);
+  return chunks;
+}
+
 async function relayConsoleChats(link, chats) {
   if (!chats?.length || !shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
   const settings = getGuildSettings(link.guildId);
@@ -2762,57 +2913,26 @@ async function relayConsoleChats(link, chats) {
   if (!channel) channel = await activeClient.channels.fetch(settings.liveChatChannelId).catch(() => null);
   if (!channel?.isTextBased?.()) return;
 
-  // Start the first-time head uploads before the send so the first message can
-  // often include the skin. Never wait long enough for a slow skin host to
-  // make chat feel delayed; the message is edited when the face arrives.
-  const headPromises = [];
-  if (settings.playerHeads) {
-    const waiting = new Set();
-    for (const chat of chats) {
-      const key = String(chat.player || '').toLowerCase();
-      if (waiting.has(key) || headEmoji(chat.player, link.guildId)) continue;
-      waiting.add(key);
-      headPromises.push(ensureHeadEmoji(chat.player, link.guildId, channel.guild));
-    }
-    if (headPromises.length) {
-      channel.sendTyping().catch(() => {});
-      await Promise.race([
-        Promise.all(headPromises),
-        new Promise((resolve) => setTimeout(resolve, CONSOLE_HEADS_WAIT_MS)),
-      ]);
-    }
-  }
-
   if (getLink(link.id) !== link) return;
   const latest = getGuildSettings(link.guildId);
   if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id) return;
 
-  const showHeads = latest.playerHeads;
-  const chunks = chunkConsoleChats(chats, showHeads, link.guildId);
-  const sent = [];
-  for (const chunk of chunks) {
-    const content = chunk.map((chat) => consoleChatLine(chat, showHeads, link.guildId)).join('\n').slice(0, 2000);
-    const message = await channel.send({ content, allowedMentions: { parse: [] } });
-    sent.push({ message, chats: chunk, content });
+  if (latest.playerHeads) {
+    // Each chat gets its own embed author so every player keeps their own head
+    // without any upload.
+    for (const group of chunkConsoleChatEmbeds(chats)) {
+      await channel.send({ embeds: group.map(consoleChatEmbed), allowedMentions: { parse: [] } });
+      rememberSentChats(link, channel.id, group);
+    }
+    return;
   }
 
-  if (!headPromises.length || !showHeads) return;
-  // Detached on purpose: a skin that is still downloading must not hold up
-  // the next burst of chat messages. The first message gets its head icon as
-  // soon as the upload finishes.
-  void Promise.all(headPromises).then(async () => {
-    if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
-    const current = getGuildSettings(link.guildId);
-    if (!current.playerHeads || current.liveChatChannelId !== channel.id) return;
-    for (const item of sent) {
-      const content = item.chats
-        .map((chat) => consoleChatLine(chat, true, link.guildId))
-        .join('\n')
-        .slice(0, 2000);
-      if (content === item.content) continue;
-      await item.message.edit({ content, allowedMentions: { parse: [] } }).catch(() => {});
-    }
-  }).catch(() => {});
+  const chunks = chunkConsoleChats(chats);
+  for (const chunk of chunks) {
+    const content = chunk.map(consoleChatLine).join('\n').slice(0, 2000);
+    await channel.send({ content, allowedMentions: { parse: [] } });
+    rememberSentChats(link, channel.id, chunk);
+  }
 }
 
 function flushConsoleChats(state) {
@@ -2888,6 +3008,7 @@ function handleConsoleOpen(state) {
     try { state.ws?.close(1000, 'live chat stopped'); } catch {}
     return;
   }
+  stopConsoleReplayGate(state);
   state.opened = true;
   state.openedAt = Date.now();
   state.gatewayReady = false;
@@ -2939,6 +3060,7 @@ function handleConsoleMessage(state, raw) {
       // status packet instead of reconnecting every few seconds.
       state.streamReady = false;
       state.pendingStreamStart = false;
+      stopConsoleReplayGate(state);
     }
     return;
   }
@@ -2948,6 +3070,7 @@ function handleConsoleMessage(state, raw) {
     // session is invalid, so keep the socket and wait for the new status.
     state.streamReady = false;
     state.pendingStreamStart = false;
+    stopConsoleReplayGate(state);
     state.reloads = (state.reloads || 0) + 1;
     const now = Date.now();
     if (now - Number(state.lastConsoleCloseLogAt || 0) > 60_000) {
@@ -2963,6 +3086,7 @@ function handleConsoleMessage(state, raw) {
     // until the server is actually running. The status stream wakes us up.
     state.streamReady = false;
     state.pendingStreamStart = false;
+    stopConsoleReplayGate(state);
     if (state.startTimer) clearTimeout(state.startTimer);
     state.startTimer = null;
     const wasActive = isConsoleStatusActive(state.serverStatus);
@@ -3007,6 +3131,7 @@ function handleConsoleMessage(state, raw) {
     // connected console as ready as soon as it arrives.
     state.streamReady = true;
     state.pendingStreamStart = false;
+    beginConsoleReplayGate(state);
     state.attempt = 0;
     if (state.startTimer) clearTimeout(state.startTimer);
     state.startTimer = null;
@@ -3016,6 +3141,7 @@ function handleConsoleMessage(state, raw) {
   if (packet.type === 'started' && (!packet.stream || packet.stream === 'console')) {
     state.streamReady = true;
     state.pendingStreamStart = false;
+    beginConsoleReplayGate(state);
     state.attempt = 0;
     state.reloads = 0;
     if (state.startTimer) clearTimeout(state.startTimer);
@@ -3031,14 +3157,11 @@ function handleConsoleMessage(state, raw) {
   if (!state.streamReady) return;
   state.attempt = 0;
   const chat = parsePlayerChat(packet.data);
-  if (!chat) {
-    const joined = parsePlayerJoin(packet.data);
-    if (joined) prewarmConsoleHead(state.link, joined);
-    return;
-  }
-  // Never deduplicate by player+message. Aternos line packets carry no event
-  // id, so ten real identical messages looked like one repeated packet and
-  // the tenth was silently dropped. Losing chat is worse than a rare replay.
+  if (!chat) return;
+  // Suppress only the replayed prefix after a console stream starts. Once the
+  // saved anchor is matched, normal forwarding resumes with no deduplication,
+  // so repeated identical live messages are still all delivered.
+  if (!acceptConsoleChat(state, chat)) return;
   queueConsoleChat(state, chat);
 }
 
@@ -3056,6 +3179,7 @@ function handleConsoleError(state, message) {
 }
 
 function handleConsoleClose(state, code) {
+  stopConsoleReplayGate(state);
   if (state.connectTimer) clearTimeout(state.connectTimer);
   state.connectTimer = null;
   if (state.startTimer) clearTimeout(state.startTimer);
@@ -3198,7 +3322,6 @@ function syncConsoleForLink(link, attempt = 0) {
     queue: Promise.resolve(),
   };
   consoleStreams.set(link.id, state);
-  prewarmLiveChatHeads(link);
   connectConsoleSocket(state).catch((err) => {
     if (!state.closed) {
       console.warn('[console] connection failed for ' + displayAddress(link) + ': ' + err.message);
@@ -3211,6 +3334,7 @@ function stopConsoleForLink(linkId) {
   const state = consoleStreams.get(String(linkId));
   if (!state) return;
   state.closed = true;
+  stopConsoleReplayGate(state);
   if (state.startTimer) clearTimeout(state.startTimer);
   clearConsoleStreamRetry(state);
   if (state.connectTimer) clearTimeout(state.connectTimer);
@@ -3614,14 +3738,10 @@ async function startStatusNotification(link, userId, action = 'start', interacti
   return job;
 }
 
-// Player names on one line each, with the face emoji in front of the name.
-function playerLines(names, guildId = null, showHeads = true) {
-  const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
-  return unique.map((name) => {
-    if (!showHeads) return name;
-    const head = headEmoji(name, guildId);
-    return head ? `${head} ${name}` : `👤 ${name}`;
-  });
+// Player names on one line each. Skin heads are rendered as embed author
+// icons instead of uploaded emoji, so this text stays plain.
+function playerLines(names) {
+  return [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
 }
 
 // ---------------------------------------------------------------------------
@@ -4352,16 +4472,23 @@ class BotManager {
         .setDescription('Lots of users are checking servers right now. Please try again in a few seconds.')] });
     }
     const settings = getGuildSettings(interaction.guildId);
-    // Wait for the face emoji tokens so the player names render inline. This
-    // avoids sending a second message just to show the same heads as images.
-    if (settings.playerHeads) {
-      await syncHeadEmojis(this.client, status.players?.list || [], this.client.token, interaction.guild).catch(() => {});
-    }
     const embed = statusEmbed(link, status, interaction.guildId, settings.playerHeads);
+    const embeds = [embed];
+    const list = status.players?.list || [];
+    if (settings.playerHeads && status.online && list.length) {
+      // One status embed plus up to nine player cards stays inside Discord's
+      // ten-embed message limit. A tenth player is listed by name below.
+      const headCount = Math.min(list.length, 9);
+      embeds.push(...list.slice(0, headCount).map((name) => playerHeadEmbed(name)));
+      const remaining = list.slice(headCount);
+      if (remaining.length) {
+        embed.addFields({ name: `Online players (${list.length})`, value: playerLines(remaining).join('\n').slice(0, 1000) });
+      }
+    }
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
     );
-    return this.reply(interaction, { embeds: [embed], components: [row] });
+    return this.reply(interaction, { embeds, components: [row] });
   }
 
   async handleCopyAddress(interaction) {
@@ -4416,15 +4543,29 @@ class BotManager {
     }
     const list = status.players?.list || [];
     const settings = getGuildSettings(interaction.guildId);
-    // Wait for the face emoji tokens so the player names render inline.
+    const address = editionAddress(displayAddress(link), { ...link, ...status });
+    const count = `${status.players?.online || list.length}/${status.players?.max || 20}`;
+    if (!list.length) {
+      const embed = new EmbedBuilder()
+        .setColor(0x10b981)
+        .setTitle('👥 Players')
+        .setDescription(`${address}\n\nNo player names were returned by the server.`)
+        .addFields({ name: 'Count', value: `\`${count}\``, inline: true })
+        .setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` })
+        .setTimestamp();
+      return this.reply(interaction, { embeds: [embed] });
+    }
     if (settings.playerHeads) {
-      await syncHeadEmojis(this.client, list, this.client.token, interaction.guild).catch(() => {});
+      return this.reply(interaction, {
+        content: `**👥 Players** · ${address}\n**${count}** online`,
+        embeds: list.slice(0, 10).map((name) => playerHeadEmbed(name)),
+      });
     }
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle('👥 Players')
-      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId, settings.playerHeads).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
-      .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
+      .setDescription(`${address}\n\n${playerLines(list).join('\n').slice(0, 3300)}`)
+      .addFields({ name: 'Count', value: `\`${count}\``, inline: true })
       .setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` })
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });

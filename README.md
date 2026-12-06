@@ -58,13 +58,15 @@ Replies are private. Run `/configure` again to switch servers.
 Run `/settings` as someone with **Manage Server**. The panel has four toggles:
 
 - **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored. The console reconnects automatically after the bot or server restarts and while the Aternos server is offline, so reselecting the channel is not needed.
-- **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`.
+- **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`. Heads are loaded from the public Minecraft skin service as embed icons, so the bot does not upload emoji or use application/guild emoji slots for them.
 - **Auto status** notifies the person who used `/start` or `/restart` when the server comes online. It removes that command's reply and sends the online update as an ephemeral message only they can see, including the Aternos offline countdown when available. If the interaction has expired, it falls back to a DM. Stopping a server does not send an auto status notice.
 - **Queue confirm** accepts Aternos's **Confirm Now** queue prompt automatically. It is on by default and retries for a short time if Aternos rejects the first click. Turn it off to confirm manually.
 
 Queue progress is always posted back to the `/start` or `/restart` reply as **🕓 Waiting in queue**, with the queue position and estimated wait. When the server reaches the front, the reply changes to the confirmation state. Queue watching does not require Auto status to be on.
 
 Settings are stored in `atercord-settings.json`. Linked servers and their Aternos cookies are stored in `atercord-links.json`. Both files are restored automatically after the bot, computer, or container restarts when the disk is persistent. `atercord-links.json` is owner-only and contains session cookies: never commit it, upload it, or share it.
+
+A small `atercord-chat-history.json` records one-way fingerprints of the last forwarded chat lines. It lets a restarted bot skip Aternos's replayed console backlog without posting deleted chat again. It never stores chat text or player cookies, and live repeated messages are not deduplicated.
 
 ## Setup
 
@@ -178,9 +180,9 @@ The health server listens on `SERVER_PORT`, then `PORT`, then `3000`. Under heav
 
 ## Config
 
-Optional: `BOT_TOKEN`, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, `SERVER_PORT`, `PORT`, `BOT_PRESENCE`, `SETTINGS_FILE`, `LINKS_FILE`, and `CURL_IMPERSONATE_BIN`. `SETTINGS_FILE` defaults to `atercord-settings.json`, and `LINKS_FILE` defaults to `atercord-links.json`, both in the working directory.
+Optional: `BOT_TOKEN`, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, `SERVER_PORT`, `PORT`, `BOT_PRESENCE`, `SETTINGS_FILE`, `LINKS_FILE`, `CHAT_HISTORY_FILE`, and `CURL_IMPERSONATE_BIN`. `SETTINGS_FILE` defaults to `atercord-settings.json`, `LINKS_FILE` to `atercord-links.json`, and `CHAT_HISTORY_FILE` to `atercord-chat-history.json`, all in the working directory.
 
-Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIMEOUT_MS`, `MAX_ACTIVE_INTERACTIONS`, and `HEAD_QUEUE_LIMIT`.
+Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIMEOUT_MS`, and `MAX_ACTIVE_INTERACTIONS`.
 
 ## If something breaks
 

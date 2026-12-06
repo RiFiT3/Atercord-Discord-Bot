@@ -59,7 +59,7 @@ Run `/settings` as someone with **Manage Server**. The panel has three controls:
 
 - **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored.
 - **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`.
-- **Auto status** notifies the person who used `/start` or `/restart` when the server comes online. The online message is sent privately and includes the Aternos offline countdown when available. If their DMs are closed, it is posted in the configured live chat channel instead. Stopping a server does not send an auto status notice.
+- **Auto status** notifies the person who used `/start` or `/restart` when the server comes online. It removes that command's reply and sends the online update as an ephemeral message only they can see, including the Aternos offline countdown when available. If the interaction has expired, it falls back to a DM. Stopping a server does not send an auto status notice.
 
 Settings are stored in `atercord-settings.json`. Linked servers and their Aternos cookies are stored in `atercord-links.json`. Both files are restored automatically after the bot, computer, or container restarts when the disk is persistent. `atercord-links.json` is owner-only and contains session cookies: never commit it, upload it, or share it.
 

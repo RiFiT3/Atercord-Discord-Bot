@@ -1320,6 +1320,9 @@ function removeLink(discordId) {
   invalidateStatus(old.id);
   stopConsoleForLink(old.id);
   cancelStartNotification(old.id);
+  // If another link in the guild was sharing this server, let it take over
+  // the console socket now that the active link is gone.
+  if (old.guildId) syncConsolesForGuild(old.guildId);
   return true;
 }
 
@@ -2104,13 +2107,10 @@ function settingsEmbed(guildId) {
   const channel = settings.liveChatChannelId ? '<#' + settings.liveChatChannelId + '>' : 'Not set';
   const heads = settings.playerHeads ? 'On' : 'Off';
   const auto = settings.autoStatus ? 'On' : 'Off';
-  const warning = settings.autoStatus && !settings.liveChatChannelId
-    ? '\n\n⚠️ Auto status needs a live chat channel. Choose one with **Live chats**.'
-    : '';
   return new EmbedBuilder()
     .setColor(0x6366f1)
     .setTitle(botName + ' Settings')
-    .setDescription('Configure how ' + botName + ' posts in **' + interactionGuildName(guildId) + '**.' + warning)
+    .setDescription('Configure how ' + botName + ' posts in **' + interactionGuildName(guildId) + '**.')
     .addFields(
       { name: '💬 Live chats', value: channel + '\nFetches player chats from the Aternos server console and sends them to the selected channel.', inline: false },
       { name: '🧑 Player heads', value: heads + '\nTurns the chat head icon on or off next to player names.', inline: false },
@@ -2172,7 +2172,7 @@ function settingsChannelPanel(guildId) {
     embeds: [new EmbedBuilder()
       .setColor(0x6366f1)
       .setTitle('💬 Live Chat Channel')
-      .setDescription('Pick a text or announcement channel. Player chats from the Aternos server console are sent there.\n\nAuto status uses this channel if the starter\'s DMs are closed.')],
+      .setDescription('Pick a text or announcement channel. Player chats from the Aternos server console are sent there.')],
     components: [
       new ActionRowBuilder().addComponents(select),
       actions,
@@ -2437,11 +2437,12 @@ function handleConsoleOpen(state) {
   state.opened = true;
   if (state.connectTimer) clearTimeout(state.connectTimer);
   state.connectTimer = null;
-  // Start the stream as soon as the socket is open. Waiting for the optional
-  // "ready" packet added up to two seconds of delay to the first chat line.
-  beginConsoleStream(state);
+  // Aternos expects the console "start" request after its "ready" packet.
+  // Sending it too early makes some gateways close the socket, which caused
+  // reconnect loops. The ready handler starts immediately; this timer is only
+  // a fallback for gateways that never send ready.
   state.startTimer = setTimeout(() => {
-    if (!state.streamReady) beginConsoleStream(state, true);
+    if (!state.streamReady) beginConsoleStream(state);
   }, 2_000);
   state.startTimer.unref?.();
   startConsoleKeepalive(state);
@@ -2614,6 +2615,18 @@ function syncConsoleForLink(link, attempt = 0) {
   }
   if (consoleStreams.has(link.id)) return;
 
+  // Two users in the same guild can link the same Aternos server. They share
+  // one live chat channel, so a second console socket would duplicate every
+  // message and fight over the same Aternos session.
+  const address = canonicalAddress(link.serverAddress);
+  if (address) {
+    for (const existing of consoleStreams.values()) {
+      if (existing.closed) continue;
+      if (String(existing.link.guildId) !== String(link.guildId)) continue;
+      if (canonicalAddress(existing.link.serverAddress) === address) return;
+    }
+  }
+
   const state = {
     link,
     ws: null,
@@ -2683,7 +2696,7 @@ function stopAllConsoles() {
 // ---------------------------------------------------------------------------
 const startNotifications = new Map();
 const NOTIFY_POLL_MS = 8_000;
-const NOTIFY_TIMEOUT_MS = 15 * 60_000;
+const NOTIFY_TIMEOUT_MS = 30 * 60_000;
 
 function formatCountdown(seconds) {
   const total = Number(seconds);
@@ -2695,14 +2708,6 @@ function formatCountdown(seconds) {
   if (hours) return hours + 'h ' + minutes + 'm';
   if (minutes) return minutes + 'm ' + secs + 's';
   return secs + 's';
-}
-
-async function notificationChannel(link) {
-  const settings = getGuildSettings(link.guildId);
-  if (!settings.autoStatus || !settings.liveChatChannelId || !activeClient) return null;
-  let channel = activeClient.channels.cache.get(settings.liveChatChannelId);
-  if (!channel) channel = await activeClient.channels.fetch(settings.liveChatChannelId).catch(() => null);
-  return channel?.isTextBased?.() ? channel : null;
 }
 
 function cancelStartNotification(linkId) {
@@ -2725,19 +2730,19 @@ function onlineNoticeContent(userId, edition, address, left) {
     + (left ? ' Only ⏳ ' + left + ' left.' : '');
 }
 
-async function startStatusNotification(link, userId, action = 'start') {
+async function startStatusNotification(link, userId, action = 'start', interaction = null) {
   if (!link?.guildId || !userId) return;
   const settings = getGuildSettings(link.guildId);
-  if (!settings.autoStatus || !settings.liveChatChannelId || !activeClient) return;
+  if (!settings.autoStatus || !activeClient) return;
 
   // Register the job immediately so /stop, /unlink, or a settings change can
   // cancel it before the first status poll.
   cancelStartNotification(link.id);
   const job = {
     linkId: link.id,
-    channelId: settings.liveChatChannelId,
     userId,
     action: action === 'restart' ? 'restart' : 'start',
+    interaction,
     sawOffline: false,
     startedAt: Date.now(),
     timeout: null,
@@ -2761,7 +2766,7 @@ async function startStatusNotification(link, userId, action = 'start') {
     job.busy = true;
     try {
       const now = getGuildSettings(link.guildId);
-      if (!now.autoStatus || now.liveChatChannelId !== job.channelId) {
+      if (!now.autoStatus) {
         await finish();
         return;
       }
@@ -2771,9 +2776,9 @@ async function startStatusNotification(link, userId, action = 'start') {
       }
       const status = await getLinkStatus(link, { force: true }).catch(() => null);
       if (!status) return;
-      // The channel or toggle may have changed while the status request was in flight.
+      // The toggle may have changed while the status request was in flight.
       const latest = getGuildSettings(link.guildId);
-      if (!latest.autoStatus || latest.liveChatChannelId !== job.channelId) {
+      if (!latest.autoStatus) {
         await finish();
         return;
       }
@@ -2795,18 +2800,26 @@ async function startStatusNotification(link, userId, action = 'start') {
       const edition = editionEmojiMarkup(serverEdition({ ...link, ...status }));
       const content = onlineNoticeContent(job.userId, edition, address, left);
       const payload = { content, allowedMentions: { users: [job.userId] } };
-      // Keep the final notice private to the person who started the server.
-      // If their DMs are closed, post it in the configured channel instead.
+      // Only the person who ran /start or /restart should see this. Deliver the
+      // final notice as an ephemeral follow-up, then remove the command reply.
+      if (job.interaction) {
+        try {
+          await job.interaction.followUp({ ...payload, flags: EPHEMERAL });
+          // Best effort: remove the command confirmation after the final
+          // notice is safely delivered.
+          await job.interaction.deleteReply().catch(() => {});
+          return;
+        } catch (err) {
+          console.warn('[console] could not send the private online notice: ' + (err?.code || err?.message));
+        }
+      }
+      // If the interaction token has expired, a DM is still private.
       const user = activeClient?.users?.cache?.get(job.userId)
         || await activeClient?.users?.fetch(job.userId).catch(() => null);
       const sent = user
         ? await user.send(payload).then(() => true).catch(() => false)
         : false;
-      if (sent) return;
-      const channel = await notificationChannel(link).catch(() => null);
-      if (channel) {
-        await channel.send(payload).catch((err) => console.warn('[console] could not post online notice: ' + err.message));
-      }
+      if (!sent) console.warn('[console] could not deliver the online notice to ' + job.userId + '.');
     } finally {
       job.busy = false;
     }
@@ -3342,9 +3355,8 @@ class BotManager {
       });
     }
     if (id === 'settings:liveoff') {
-      updateGuildSettings(interaction.guildId, { liveChatChannelId: '', autoStatus: false });
+      updateGuildSettings(interaction.guildId, { liveChatChannelId: '' });
       syncConsolesForGuild(interaction.guildId);
-      cancelStartNotificationsForGuild(interaction.guildId);
       return this.componentUpdate(interaction, {
         embeds: [settingsEmbed(interaction.guildId)],
         components: settingsComponents(interaction.guildId),
@@ -3360,9 +3372,6 @@ class BotManager {
     }
     if (id === 'settings:auto') {
       const current = getGuildSettings(interaction.guildId);
-      if (!current.liveChatChannelId && !current.autoStatus) {
-        return this.settingsError(interaction, 'Choose a **Live chats** channel before turning on auto status.');
-      }
       const next = updateGuildSettings(interaction.guildId, { autoStatus: !current.autoStatus });
       if (!next.autoStatus) cancelStartNotificationsForGuild(interaction.guildId);
       return this.componentUpdate(interaction, {
@@ -3388,11 +3397,7 @@ class BotManager {
     if (permissions && !permissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
       return this.settingsError(interaction, 'I need **View Channel** and **Send Messages** in that channel before you choose it.');
     }
-    const previousChannelId = getGuildSettings(interaction.guildId).liveChatChannelId;
     updateGuildSettings(interaction.guildId, { liveChatChannelId: channel.id });
-    if (previousChannelId && previousChannelId !== channel.id) {
-      cancelStartNotificationsForGuild(interaction.guildId);
-    }
     syncConsolesForGuild(interaction.guildId);
     return this.componentUpdate(interaction, {
       embeds: [settingsEmbed(interaction.guildId)],
@@ -3510,7 +3515,7 @@ class BotManager {
       stopConsoleForLink(link.id);
       syncConsoleForLink(link);
       if (action === 'restart' || result.message !== 'already-online') {
-        startStatusNotification(link, interaction.user.id, action)
+        startStatusNotification(link, interaction.user.id, action, interaction)
           .catch((err) => console.warn('[console] start notification failed: ' + err.message));
       } else {
         cancelStartNotification(link.id);

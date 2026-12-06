@@ -61,7 +61,7 @@ Run `/settings` as someone with **Manage Server**. The panel has three controls:
 - **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`.
 - **Auto status** posts a short starting notice when `/start` or `/restart` is used. When the server comes online, the starter receives the online message privately and the starting notice is removed. If their DMs are closed, the starting notice is edited in place instead. The online message includes the Aternos offline countdown when available. Stopping a server does not send an auto status notice.
 
-Settings are stored in `atercord-settings.json` and survive normal restarts. Server links and Aternos cookies are still memory-only.
+Settings are stored in `atercord-settings.json`. Linked servers and their Aternos cookies are stored in `atercord-links.json`. Both files are restored automatically after the bot, computer, or container restarts when the disk is persistent. `atercord-links.json` is owner-only and contains session cookies: never commit it, upload it, or share it.
 
 ## Setup
 
@@ -107,11 +107,11 @@ This copy does not include a token. Keep the repo private. If it goes public or 
 4. Copy `ATERNOS_SESSION`.
 5. Run `/configure session:<value>`.
 
-The cookie is a password. It stays in RAM and is cleared by `/unlink` or a restart.
+The cookie is a password. `/configure` saves it to the owner-only `atercord-links.json` so the link survives restarts, and `/unlink` removes it. Never share that file.
 
 ## Hosting
 
-You can run Atercord on your own computer or on a host. It's a single Node.js process and it doesn't use a database. Links and Aternos cookies stay in memory, so a restart means everyone runs `/configure` again. That's expected.
+You can run Atercord on your own computer or on a host. It's a single Node.js process and it doesn't use a database. Links and Aternos cookies are saved in `atercord-links.json`, and server settings in `atercord-settings.json`; both are restored after a restart when the disk is persistent.
 
 ### Run it on your own PC
 
@@ -167,7 +167,7 @@ A few things that apply everywhere:
 
 - Use 256 MB RAM or more if you can. 100–128 MB may work because the start script uses low-memory Node flags, but it's close.
 - Run one copy per token. Two copies will fight over slash commands.
-- Free hosts restart containers. That clears links and cookies, so everyone runs `/configure` again. `/settings` choices are kept in `atercord-settings.json` when the filesystem is writable.
+- Free hosts restart containers. On a host with persistent storage, `/settings` choices and linked servers are restored from `atercord-settings.json` and `atercord-links.json`. On temporary storage, both files are wiped and everyone runs `/configure` again.
 - A small VPS is more reliable than free panels if you want the bot online all the time.
 - Only give a host your bot token. Never give it your Discord password or Aternos password. The Aternos cookie goes in `/configure`, not in the hosting panel.
 
@@ -175,7 +175,7 @@ The health server listens on `SERVER_PORT`, then `PORT`, then `3000`. Under heav
 
 ## Config
 
-Optional: `BOT_TOKEN`, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, `SERVER_PORT`, `PORT`, `BOT_PRESENCE`, `SETTINGS_FILE`, and `CURL_IMPERSONATE_BIN`. `SETTINGS_FILE` defaults to `atercord-settings.json` in the working directory.
+Optional: `BOT_TOKEN`, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, `SERVER_PORT`, `PORT`, `BOT_PRESENCE`, `SETTINGS_FILE`, `LINKS_FILE`, and `CURL_IMPERSONATE_BIN`. `SETTINGS_FILE` defaults to `atercord-settings.json`, and `LINKS_FILE` defaults to `atercord-links.json`, both in the working directory.
 
 Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIMEOUT_MS`, `MAX_ACTIVE_INTERACTIONS`, and `HEAD_QUEUE_LIMIT`.
 
@@ -187,10 +187,11 @@ Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIM
 - **Status unknown:** that doesn't mean offline. Both checks failed; try again.
 - **Bedrock player list empty:** normal. Bedrock doesn't return names.
 - **Stop or restart rejected:** wait until `/status` says online and try again.
+- **Live chat is empty:** open `/settings`, choose a live chats channel, and make sure the Aternos session is still valid. The console log should say `connecting with browser TLS`. A `handshake rejected` error means the session expired or the host is blocked; run `/configure` again with a fresh session.
 
 ## Security
 
-Token and cookie are passwords. Don't post them.
+Token and cookie are passwords. Don't post them. Linked servers and their Aternos session cookies are written to `atercord-links.json` (mode `0600`, and `./data` in Docker Compose). Keep that file private and never commit or upload it. The settings file contains only channel IDs and on/off switches.
 
 ## Terms of Service
 
@@ -198,7 +199,7 @@ By using Atercord, you agree to these terms.
 
 1. **Aternos doesn't allow this.** Atercord automates the Aternos website, which breaks [their terms](https://aternos.gmbh/en/aternos/terms). I'm not responsible if your account or server gets suspended or banned. Use an account you can afford to lose.
 2. **No promises.** The bot or this repository can stop working, change, or be taken down at any time. There is no uptime guarantee.
-3. **Your cookie is your responsibility.** `/configure` keeps your `ATERNOS_SESSION` cookie in memory so the bot can log in to Aternos. A restart or `/unlink` clears it. If you use someone else's copy of the bot, you're trusting that person with the cookie. If you don't trust them, [run your own](#hosting). The settings file contains only channel IDs and on/off switches, never cookies or tokens.
+3. **Your cookie is your responsibility.** `/configure` stores your `ATERNOS_SESSION` cookie in `atercord-links.json` so the link can be restored after a restart. It is owner-only and `/unlink` removes it. If you use someone else's copy of the bot, you're trusting that person with the cookie. If you don't trust them, [run your own](#hosting). The settings file contains only channel IDs and on/off switches, never cookies or tokens.
 4. **No warranty.** The bot comes as-is. I can't recover a banned account, a deleted server, or a lost world.
 5. **These terms can change.** If the bot changes, these terms may change too. Continuing to use it means you accept the new version.
 

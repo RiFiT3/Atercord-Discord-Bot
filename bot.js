@@ -14,9 +14,10 @@ import zlib from 'node:zlib';
    npm start
 
    Aternos note: Aternos protects its pages with Cloudflare. This bot uses the
-   wreq-js Chrome TLS fingerprint for Aternos traffic. curl-impersonate is only
-   used when wreq-js cannot load, and plain HTTPS is the final fallback. If
-   Aternos blocks the host IP, run the bot on a VPS or another network.
+   wreq-js Chrome TLS fingerprint for Aternos HTTP and live console WebSocket
+   traffic. curl-impersonate is only used when wreq-js cannot load, and plain
+   HTTPS is the final fallback. If Aternos blocks the host IP, run the bot on a
+   VPS or another network.
    ========================================================================== */
 
 import {
@@ -1301,6 +1302,7 @@ function saveLink(user, server, session) {
   }
   links.set(link.id, link);
   userLinkIds.set(String(user.discordId), link.id);
+  saveLinksFile();
   invalidateStatus(link.id);
   syncConsoleForLink(link);
   return { link, replaced: Boolean(old && !sameAddress) };
@@ -1311,6 +1313,7 @@ function removeLink(discordId) {
   if (!old) return false;
   links.delete(old.id);
   userLinkIds.delete(String(discordId));
+  saveLinksFile();
   invalidateStatus(old.id);
   stopConsoleForLink(old.id);
   cancelStartNotification(old.id);
@@ -1378,6 +1381,77 @@ function saveSettingsFile() {
   }
 }
 
+// Server links contain Aternos session cookies, so they live in a separate
+// owner-only file. This is what lets hosted bots recover every linked server
+// after the computer or container restarts.
+const LINKS_FILE = process.env.LINKS_FILE || path.join(process.cwd(), 'atercord-links.json');
+let linksWriteWarned = false;
+
+function normalizeStoredLink(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  const discordId = String(raw.discordId || '').trim();
+  const serverAddress = String(raw.serverAddress || '').trim();
+  const sessionCookie = String(raw.sessionCookie || '').trim();
+  if (!id || id.length > 120 || !/^[A-Za-z0-9._:-]+$/.test(id)) return null;
+  if (!/^\d{15,22}$/.test(discordId) || !serverAddress || sessionCookie.length < 8) return null;
+  const guildId = String(raw.guildId || '').trim();
+  return {
+    id,
+    discordId,
+    guildId: /^\d{15,22}$/.test(guildId) ? guildId : '',
+    serverAddress,
+    displayAddress: typeof raw.displayAddress === 'string' ? raw.displayAddress : '',
+    serverCookie: typeof raw.serverCookie === 'string' ? raw.serverCookie.trim() : '',
+    sessionCookie,
+    software: typeof raw.software === 'string' ? raw.software : '',
+    version: typeof raw.version === 'string' ? raw.version : '',
+    port: raw.port || '',
+    createdAt: Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : Date.now(),
+  };
+}
+
+function readLinksFile() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(LINKS_FILE, 'utf8'));
+    const source = Array.isArray(parsed?.links) ? parsed.links : Array.isArray(parsed) ? parsed : [];
+    let loaded = 0;
+    for (const entry of source) {
+      const link = normalizeStoredLink(entry);
+      if (!link) continue;
+      const duplicateId = links.get(link.id);
+      if (duplicateId) userLinkIds.delete(String(duplicateId.discordId));
+      const previousId = userLinkIds.get(String(link.discordId));
+      if (previousId && previousId !== link.id) links.delete(previousId);
+      links.set(link.id, link);
+      userLinkIds.set(String(link.discordId), link.id);
+      loaded += 1;
+    }
+    if (loaded) console.log('[storage] restored ' + loaded + ' linked server' + (loaded === 1 ? '' : 's') + ' from ' + LINKS_FILE + '.');
+    try { fs.chmodSync(LINKS_FILE, 0o600); } catch {}
+  } catch (err) {
+    if (err?.code !== 'ENOENT') console.warn('[storage] could not read ' + LINKS_FILE + ': ' + err.message);
+  }
+}
+
+function saveLinksFile() {
+  const temporary = LINKS_FILE + '.' + process.pid + '.tmp';
+  try {
+    const payload = {
+      savedAt: Date.now(),
+      links: [...links.values()],
+    };
+    fs.writeFileSync(temporary, JSON.stringify(payload, null, 2), { mode: 0o600 });
+    fs.renameSync(temporary, LINKS_FILE);
+  } catch (err) {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+    if (!linksWriteWarned) {
+      linksWriteWarned = true;
+      console.warn('[storage] could not write ' + LINKS_FILE + ': ' + err.message);
+    }
+  }
+}
+
 function getGuildSettings(guildId) {
   if (!guildId) return { ...DEFAULT_GUILD_SETTINGS };
   const key = String(guildId);
@@ -1393,6 +1467,7 @@ function updateGuildSettings(guildId, patch) {
 }
 
 readSettingsFile();
+readLinksFile();
 
 function copyAddress(link, status = {}) {
   const address = displayAddress(link);
@@ -2094,7 +2169,7 @@ function shouldStreamLiveChat(link) {
 function startConsoleKeepalive(state) {
   if (!state || state.closed || state.keepaliveTimer) return;
   state.keepaliveTimer = setInterval(() => {
-    if (state.closed || state.ws?.readyState !== WebSocket.OPEN) return;
+    if (state.closed || state.ws?.readyState !== 1) return;
     try {
       // Aternos uses a text heartbeat, not a WebSocket control ping. Without
       // it the console socket is closed after roughly a minute of idling.
@@ -2107,7 +2182,7 @@ function startConsoleKeepalive(state) {
 function beginConsoleStream(state, resend = false) {
   if (!state || state.closed) return;
   if (state.started && !resend) return;
-  if (state.ws?.readyState !== WebSocket.OPEN) return;
+  if (state.ws?.readyState !== 1) return;
   state.started = true;
   try {
     state.ws.send(JSON.stringify({ stream: 'console', type: 'start' }));
@@ -2173,6 +2248,7 @@ function scheduleConsoleReconnect(state) {
   }
   const delay = Math.min(CONSOLE_RETRY_MAX_MS, CONSOLE_RETRY_BASE_MS * 2 ** Math.min(state.attempt, 4));
   state.attempt += 1;
+  const nextAttempt = state.attempt;
   state.reconnectTimer = setTimeout(() => {
     state.reconnectTimer = null;
     if (state.closed) return;
@@ -2182,13 +2258,197 @@ function scheduleConsoleReconnect(state) {
     }
     state.closed = true;
     consoleStreams.delete(state.link.id);
-    syncConsoleForLink(state.link);
+    syncConsoleForLink(state.link, nextAttempt);
   }, delay);
   state.reconnectTimer.unref?.();
   console.warn('[console] disconnected from ' + displayAddress(state.link) + '; retrying in ' + Math.round(delay / 1000) + 's.');
 }
 
-function syncConsoleForLink(link) {
+function consoleHandshakeHeaders(link) {
+  const cookies = ['ATERNOS_SESSION=' + link.sessionCookie];
+  if (link.serverCookie) cookies.push('ATERNOS_SERVER=' + link.serverCookie);
+  return {
+    Cookie: cookies.join('; '),
+    Origin: 'https://aternos.org',
+    Referer: 'https://aternos.org/',
+    'Accept-Language': 'en-US,en;q=0.9',
+  };
+}
+
+function handleConsoleOpen(state) {
+  if (state.closed) {
+    try { state.ws?.close(1000, 'live chat stopped'); } catch {}
+    return;
+  }
+  state.opened = true;
+  if (state.connectTimer) clearTimeout(state.connectTimer);
+  state.connectTimer = null;
+  state.startTimer = setTimeout(() => beginConsoleStream(state), 2_000);
+  state.startTimer.unref?.();
+  startConsoleKeepalive(state);
+}
+
+function handleConsoleMessage(state, raw) {
+  if (state.closed) return;
+  let packet;
+  try { packet = JSON.parse(String(raw)); } catch { return; }
+  if (!packet || typeof packet !== 'object') return;
+  if (packet.type === 'reload') {
+    // Aternos sends this when the session is no longer valid for the console.
+    state.fatal = true;
+    console.warn('[console] Aternos asked for a reload for ' + displayAddress(state.link) + '; the saved session is invalid. Run /configure again.');
+    stopConsoleForLink(state.link.id);
+    return;
+  }
+  if (packet.type === 'ready') {
+    if (state.startTimer) clearTimeout(state.startTimer);
+    state.startTimer = null;
+    // If the fallback timer already sent start, send once more now that
+    // Aternos says this socket is ready. A duplicate start is harmless.
+    beginConsoleStream(state, !state.streamReady);
+    return;
+  }
+  if (packet.type === 'connected') {
+    // Some gateway versions omit the console "started" packet, so treat a
+    // connected console as ready as soon as it arrives.
+    state.streamReady = true;
+    state.attempt = 0;
+    return;
+  }
+  if (packet.type === 'started' && (!packet.stream || packet.stream === 'console')) {
+    state.streamReady = true;
+    state.attempt = 0;
+    return;
+  }
+  // Aternos normally tags console lines with stream: "console", but tolerate
+  // older/newer gateways that only send type: "line".
+  if (packet.type !== 'line' || (packet.stream && packet.stream !== 'console')) return;
+  // Ignore replays of earlier console output; only new chat after the
+  // stream started belongs in Discord.
+  if (!state.streamReady) return;
+  state.attempt = 0;
+  const chat = parsePlayerChat(packet.data);
+  if (!chat) return;
+  const key = chat.player + '\u0000' + chat.message;
+  const now = Date.now();
+  if (state.recent.has(key) && now - state.recent.get(key) < 4_000) return;
+  state.recent.set(key, now);
+  while (state.recent.size > 24) state.recent.delete(state.recent.keys().next().value);
+  // If Discord is slow or rate-limited, do not let an unbounded chat backlog
+  // build up in memory. Dropping excess lines is preferable to growing forever.
+  if (state.queued >= 40) return;
+  state.queued += 1;
+  state.queue = state.queue
+    .then(() => relayConsoleChat(state.link, chat))
+    .catch((err) => console.warn('[console] could not forward chat: ' + err.message))
+    .finally(() => { state.queued = Math.max(0, state.queued - 1); });
+}
+
+function handleConsoleError(state, message) {
+  if (state.closed) return;
+  const text = String(message || 'unknown socket error').slice(0, 300);
+  const status = text.match(/\b(401|403)\b/);
+  if (status) {
+    state.fatal = true;
+    console.warn('[console] handshake rejected for ' + displayAddress(state.link) + ' (HTTP ' + status[1] + '). Re-link the Aternos session or check whether Cloudflare is blocking the host.');
+    stopConsoleForLink(state.link.id);
+    return;
+  }
+  console.warn('[console] socket error for ' + displayAddress(state.link) + ': ' + text);
+}
+
+function handleConsoleClose(state, code) {
+  if (state.connectTimer) clearTimeout(state.connectTimer);
+  state.connectTimer = null;
+  if (state.startTimer) clearTimeout(state.startTimer);
+  state.startTimer = null;
+  if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
+  state.keepaliveTimer = null;
+  state.opened = false;
+  if (state.closed) return;
+  if (state.fatal || [1008, 4001, 4003, 4401, 4403].includes(Number(code))) {
+    stopConsoleForLink(state.link.id);
+    return;
+  }
+  scheduleConsoleReconnect(state);
+}
+
+async function connectConsoleSocket(state) {
+  if (state.closed) return;
+  const headers = consoleHandshakeHeaders(state.link);
+  const wreq = await loadWreq();
+  if (state.closed) return;
+
+  if (wreq?.WebSocket) {
+    let socket;
+    try {
+      socket = new wreq.WebSocket(CONSOLE_URL, {
+        browser: 'chrome',
+        os: 'windows',
+        headers,
+        maxFrameSize: 2_000_000,
+        maxMessageSize: 2_000_000,
+      });
+    } catch (err) {
+      console.warn('[console] browser socket could not start for ' + displayAddress(state.link) + ': ' + err.message);
+      scheduleConsoleReconnect(state);
+      return;
+    }
+    if (state.closed) {
+      try { socket.close(1000, 'live chat stopped'); } catch {}
+      return;
+    }
+    state.ws = socket;
+    state.transport = 'wreq';
+    socket.onopen = () => handleConsoleOpen(state);
+    socket.onmessage = (event) => handleConsoleMessage(state, event?.data);
+    socket.onerror = (event) => handleConsoleError(state, event?.message || event?.error?.message || 'browser socket error');
+    socket.onclose = (event) => handleConsoleClose(state, event?.code);
+    console.log('[console] connecting with browser TLS for ' + displayAddress(state.link) + '.');
+  } else {
+    let socket;
+    try {
+      socket = new WebSocket(CONSOLE_URL, {
+        headers: {
+          ...headers,
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+        },
+        handshakeTimeout: 15_000,
+        perMessageDeflate: false,
+      });
+    } catch (err) {
+      console.warn('[console] could not create socket for ' + displayAddress(state.link) + ': ' + err.message);
+      scheduleConsoleReconnect(state);
+      return;
+    }
+    if (state.closed) {
+      try { socket.close(); } catch {}
+      return;
+    }
+    state.ws = socket;
+    state.transport = 'ws';
+    socket.on('open', () => handleConsoleOpen(state));
+    socket.on('message', (raw) => handleConsoleMessage(state, raw));
+    socket.on('unexpected-response', (req, res) => {
+      const code = Number(res?.statusCode) || 0;
+      handleConsoleError(state, 'HTTP ' + (code || '?'));
+      try { res?.resume?.(); } catch {}
+      try { req?.destroy?.(); } catch {}
+    });
+    socket.on('error', (err) => handleConsoleError(state, err?.message));
+    socket.on('close', (code) => handleConsoleClose(state, code));
+  }
+
+  state.connectTimer = setTimeout(() => {
+    if (state.closed || state.opened) return;
+    console.warn('[console] handshake timed out for ' + displayAddress(state.link) + '.');
+    try { state.ws?.close(); } catch {}
+    scheduleConsoleReconnect(state);
+  }, 20_000);
+  state.connectTimer.unref?.();
+}
+
+function syncConsoleForLink(link, attempt = 0) {
   if (!link) return;
   if (!shouldStreamLiveChat(link)) {
     stopConsoleForLink(link.id);
@@ -2196,16 +2456,17 @@ function syncConsoleForLink(link) {
   }
   if (consoleStreams.has(link.id)) return;
 
-  const cookies = ['ATERNOS_SESSION=' + link.sessionCookie];
-  if (link.serverCookie) cookies.push('ATERNOS_SERVER=' + link.serverCookie);
   const state = {
     link,
     ws: null,
+    transport: '',
     started: false,
     streamReady: false,
+    opened: false,
     closed: false,
-    attempt: 0,
+    attempt: Math.max(0, Number(attempt) || 0),
     startTimer: null,
+    connectTimer: null,
     keepaliveTimer: null,
     reconnectTimer: null,
     queue: Promise.resolve(),
@@ -2213,111 +2474,11 @@ function syncConsoleForLink(link) {
     recent: new Map(),
   };
   consoleStreams.set(link.id, state);
-  let ws;
-  try {
-    ws = new WebSocket(CONSOLE_URL, {
-      headers: {
-        Cookie: cookies.join('; '),
-        Origin: 'https://aternos.org',
-        Referer: 'https://aternos.org/',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
-      },
-      handshakeTimeout: 15_000,
-      perMessageDeflate: false,
-    });
-  } catch (err) {
-    consoleStreams.delete(link.id);
-    console.warn('[console] could not create socket for ' + displayAddress(link) + ': ' + err.message);
-    return;
-  }
-  state.ws = ws;
-
-  ws.on('open', () => {
-    if (state.closed) {
-      try { ws.close(); } catch {}
-      return;
-    }
-    state.startTimer = setTimeout(() => beginConsoleStream(state), 2_000);
-    state.startTimer.unref?.();
-    startConsoleKeepalive(state);
-  });
-
-  ws.on('message', (raw) => {
-    if (state.closed) return;
-    let packet;
-    try { packet = JSON.parse(String(raw)); } catch { return; }
-    if (!packet || typeof packet !== 'object') return;
-    if (packet.type === 'ready') {
-      if (state.startTimer) clearTimeout(state.startTimer);
-      state.startTimer = null;
-      // If the fallback timer already sent start, send once more now that
-      // Aternos says this socket is ready. A duplicate start is harmless.
-      beginConsoleStream(state, !state.streamReady);
-      return;
-    }
-    if (packet.type === 'connected') {
-      // Some gateway versions omit the console "started" packet, so treat a
-      // connected console as ready as soon as it arrives.
-      state.streamReady = true;
-      state.attempt = 0;
-      return;
-    }
-    if (packet.type === 'started' && (!packet.stream || packet.stream === 'console')) {
-      state.streamReady = true;
-      state.attempt = 0;
-      return;
-    }
-    // Aternos normally tags console lines with stream: "console", but tolerate
-    // older/newer gateways that only send type: "line".
-    if (packet.type !== 'line' || (packet.stream && packet.stream !== 'console')) return;
-    // Ignore replays of earlier console output; only new chat after the
-    // stream started belongs in Discord.
-    if (!state.streamReady) return;
-    state.attempt = 0;
-    const chat = parsePlayerChat(packet.data);
-    if (!chat) return;
-    const key = chat.player + '\u0000' + chat.message;
-    const now = Date.now();
-    if (state.recent.has(key) && now - state.recent.get(key) < 4_000) return;
-    state.recent.set(key, now);
-    while (state.recent.size > 24) state.recent.delete(state.recent.keys().next().value);
-    // If Discord is slow or rate-limited, do not let an unbounded chat backlog
-    // build up in memory. Dropping excess lines is preferable to growing forever.
-    if (state.queued >= 40) return;
-    state.queued += 1;
-    state.queue = state.queue
-      .then(() => relayConsoleChat(state.link, chat))
-      .catch((err) => console.warn('[console] could not forward chat: ' + err.message))
-      .finally(() => { state.queued = Math.max(0, state.queued - 1); });
-  });
-
-  ws.on('unexpected-response', (req, res) => {
-    const code = Number(res?.statusCode) || 0;
-    console.warn('[console] handshake rejected for ' + displayAddress(link) + ' (HTTP ' + (code || '?') + ').');
-    if ([401, 403].includes(code)) {
-      state.fatal = true;
-      stopConsoleForLink(state.link.id);
-    } else {
+  connectConsoleSocket(state).catch((err) => {
+    if (!state.closed) {
+      console.warn('[console] connection failed for ' + displayAddress(link) + ': ' + err.message);
       scheduleConsoleReconnect(state);
     }
-    try { res?.resume?.(); } catch {}
-    try { req?.destroy?.(); } catch {}
-  });
-  ws.on('error', (err) => {
-    if (!state.closed) console.warn('[console] socket error for ' + displayAddress(link) + ': ' + err.message);
-  });
-  ws.on('close', (code) => {
-    if (state.startTimer) clearTimeout(state.startTimer);
-    state.startTimer = null;
-    if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
-    state.keepaliveTimer = null;
-    if (state.closed) return;
-    if (state.fatal || [1008, 4001, 4003, 4401, 4403].includes(Number(code))) {
-      stopConsoleForLink(state.link.id);
-      return;
-    }
-    scheduleConsoleReconnect(state);
   });
 }
 
@@ -2326,10 +2487,14 @@ function stopConsoleForLink(linkId) {
   if (!state) return;
   state.closed = true;
   if (state.startTimer) clearTimeout(state.startTimer);
+  if (state.connectTimer) clearTimeout(state.connectTimer);
   if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
   if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  state.startTimer = null;
+  state.connectTimer = null;
   state.keepaliveTimer = null;
   state.reconnectTimer = null;
+  state.opened = false;
   consoleStreams.delete(String(linkId));
   try { state.ws?.close(1000, 'live chat stopped'); } catch {}
 }
@@ -2339,6 +2504,10 @@ function syncConsolesForGuild(guildId) {
   for (const link of links.values()) {
     if (String(link.guildId) === String(guildId)) syncConsoleForLink(link);
   }
+}
+
+function resumePersistedConsoles() {
+  for (const link of links.values()) syncConsoleForLink(link);
 }
 
 function stopAllConsoles() {
@@ -2776,6 +2945,11 @@ class BotManager {
         client.user.setPresence({ activities: [{ name: PRESENCE, type: 3 }], status: 'online' });
       } catch {}
       try { await ensureEditionEmojis(client); } catch (err) { logWarn(`[bot] edition emoji setup failed: ${err?.message || err}`); }
+      try {
+        resumePersistedConsoles();
+        const liveCount = [...links.values()].filter((link) => shouldStreamLiveChat(link)).length;
+        if (liveCount) logInfo('[storage] live chat resumed for ' + liveCount + ' saved server link' + (liveCount === 1 ? '' : 's') + '.');
+      } catch (err) { logWarn('[storage] could not resume live chat: ' + (err?.message || err)); }
       try {
         await client.application.commands.set(commands);
         logOk(`[bot] Registered ${paint(String(commands.length), ANSI.bold)} global slash commands.`);
@@ -3428,8 +3602,8 @@ if (isMain) main();
 export {
   AternosError, aternos, canonicalAddress, cleanMotd, cleanPlayerName, cleanVersion,
   copyAddress, displayAddress, editionAddress, extractLastStatus, formatAddress,
-  formatCountdown, formatMotd, getGuildSettings, getLinkStatus, main, mapStatus,
+  formatCountdown, formatMotd, getActiveLink, getGuildSettings, getLinkStatus, main, mapStatus,
   normalizeServerCookie, normalizeSession, onlineNoticeContent, parsePlayerChat, parseServerCards,
-  pingMinecraftServer, serverEdition, statusEmbed, stripMinecraftFormatting,
+  pingMinecraftServer, removeLink, saveLink, serverEdition, statusEmbed, stripMinecraftFormatting,
   updateGuildSettings,
 };

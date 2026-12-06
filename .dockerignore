@@ -8,3 +8,6 @@ npm-debug.log*
 release-*
 atercord-settings.json
 atercord-settings.json.*.tmp
+atercord-links.json
+atercord-links.json.*.tmp
+data/

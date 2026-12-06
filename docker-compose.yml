@@ -4,4 +4,8 @@ services:
     environment:
       BOT_TOKEN: ${BOT_TOKEN}
       PORT: ${PORT:-3000}
+      SETTINGS_FILE: /app/data/atercord-settings.json
+      LINKS_FILE: /app/data/atercord-links.json
+    volumes:
+      - ./data:/app/data
     restart: unless-stopped

@@ -1534,18 +1534,18 @@ function statusLabel(status, raw) {
 
 function statusEmbed(link, status, guildId = null) {
   const address = displayAddress(link);
+  const editionLine = editionAddress(address, { ...link, ...status });
+  const statusLine = status.online
+    ? `🟢 Online${status.reachable === false ? ' · Aternos connected, game ping blocked' : ''}`
+    : status.status === 'invalid_session'
+      ? '🔑 The saved Aternos session expired. Run `/configure` with a fresh cookie.'
+      : status.status === 'unknown'
+        ? '❔ Status could not be verified right now. This is **not** a confirmed offline state.'
+        : statusLabel(status.status, status.rawStatus);
   const embed = new EmbedBuilder()
     .setColor(statusColor(status.status))
-    .setTitle(`${editionEmojiMarkup(serverEdition({ ...link, ...status }))} ${address}`)
-    .setDescription(
-      status.online
-        ? `🟢 Online${status.reachable === false ? ' · Aternos connected, game ping blocked' : ''}`
-        : status.status === 'invalid_session'
-          ? '🔑 The saved Aternos session expired. Run `/configure` with a fresh cookie.'
-          : status.status === 'unknown'
-            ? '❔ Status could not be verified right now. This is **not** a confirmed offline state.'
-            : statusLabel(status.status, status.rawStatus)
-    )
+    .setTitle('Server Status')
+    .setDescription(`${editionLine}\n${statusLine}`)
     .addFields({ name: 'Players', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true });
   const software = cleanSoftware(status.software || '');
   const version = cleanVersion(status.version || '');

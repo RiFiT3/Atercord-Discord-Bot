@@ -2053,20 +2053,26 @@ async function downloadHead(name) {
     `https://minotar.net/helm/${encoded}/32.png`,
     `https://mc-heads.net/head/${encoded}/32`,
   ];
-  for (const url of sources) {
+  // Ask the skin hosts in parallel and use the first good image. Sequential
+  // fallbacks could make a new player's first chat wait several seconds.
+  const attempts = sources.map(async (url) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
       const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timer);
-      if (!res.ok) continue;
+      if (!res.ok) throw new Error('head HTTP ' + res.status);
       const buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.length > 200) return roundPng(buffer) || buffer;
-    } catch {
-      // Try the next skin host.
+      if (buffer.length <= 200) throw new Error('empty head');
+      return roundPng(buffer) || buffer;
+    } finally {
+      clearTimeout(timer);
     }
+  });
+  try {
+    return await Promise.any(attempts);
+  } catch {
+    return null;
   }
-  return null;
 }
 
 
@@ -2242,12 +2248,32 @@ function parsePlayerChat(line) {
   return message ? { player, message } : null;
 }
 
+function parsePlayerJoin(line) {
+  const text = stripMinecraftFormatting(String(line ?? ''))
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .trim();
+  if (!text) return '';
+  const match = text.match(/([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+(?:joined the game|logged in with entity id)\b/i);
+  return match ? cleanPlayerName(match[1]) : '';
+}
+
+function prewarmConsoleHead(link, player) {
+  if (!player || !shouldStreamLiveChat(link) || getLink(link.id) !== link || !activeClient) return;
+  if (!getGuildSettings(link.guildId).playerHeads) return;
+  const guild = activeClient.guilds.cache.get(link.guildId) || null;
+  // Upload the face while the player is walking in, before their first chat
+  // line. This is the main way the first message gets its real head directly.
+  ensureHeadEmoji(player, link.guildId, guild).catch(() => {});
+}
+
 const CONSOLE_CHAT_BATCH_MS = 120;
 const CONSOLE_CHAT_BATCH_MAX_MS = 500;
 const CONSOLE_CHAT_BATCH_SIZE = 20;
 const CONSOLE_CHAT_BACKLOG = 200;
 const CONSOLE_DUPLICATE_WINDOW_MS = 120;
-const CONSOLE_HEADS_WAIT_MS = 200;
+// A first-time skin upload is usually under a second. Wait for it rather than
+// showing the generic face, but never let a dead skin host stall chat forever.
+const CONSOLE_HEADS_WAIT_MS = 4_000;
 
 function consoleChatLine(chat, showHeads, guildId) {
   const prefix = showHeads ? ((headEmoji(chat.player, guildId) || '👤') + ' ') : '';
@@ -2294,6 +2320,7 @@ async function relayConsoleChats(link, chats) {
       headPromises.push(ensureHeadEmoji(chat.player, link.guildId, channel.guild));
     }
     if (headPromises.length) {
+      channel.sendTyping().catch(() => {});
       await Promise.race([
         Promise.all(headPromises),
         new Promise((resolve) => setTimeout(resolve, CONSOLE_HEADS_WAIT_MS)),
@@ -2460,7 +2487,11 @@ function handleConsoleMessage(state, raw) {
   if (!state.streamReady) return;
   state.attempt = 0;
   const chat = parsePlayerChat(packet.data);
-  if (!chat) return;
+  if (!chat) {
+    const joined = parsePlayerJoin(packet.data);
+    if (joined) prewarmConsoleHead(state.link, joined);
+    return;
+  }
   const key = chat.player + '\u0000' + chat.message;
   const now = Date.now();
   // Only drop an identical packet that arrives almost instantly twice. A real

@@ -372,18 +372,29 @@ function runCurl(url, cookies, headers = {}, timeoutMs = 9000) {
 
 let wreqModule;
 let wreqUnavailable = false;
+let wreqLoadPromise = null;
 async function loadWreq() {
   if (wreqModule) return wreqModule;
   if (wreqUnavailable) return null;
-  try {
-    wreqModule = await import('wreq-js');
-    console.log('[aternos] browser TLS client ready (wreq-js).');
-    return wreqModule;
-  } catch (err) {
-    wreqUnavailable = true;
-    console.warn('[aternos] wreq-js unavailable; trying curl-impersonate or plain HTTPS:', err.code || err.message);
-    return null;
+  // Status, live chat, and console setup can all request the TLS client at
+  // startup. Cache the in-flight import so the module and its ready log run
+  // only once instead of once per concurrent caller.
+  if (!wreqLoadPromise) {
+    wreqLoadPromise = (async () => {
+      try {
+        wreqModule = await import('wreq-js');
+        console.log('[aternos] browser TLS client ready (wreq-js).');
+        return wreqModule;
+      } catch (err) {
+        wreqUnavailable = true;
+        console.warn('[aternos] wreq-js unavailable; trying curl-impersonate or plain HTTPS:', err.code || err.message);
+        return null;
+      } finally {
+        wreqLoadPromise = null;
+      }
+    })();
   }
+  return wreqLoadPromise;
 }
 
 async function runWreq(url, cookies, headers = {}, timeoutMs = 9000) {

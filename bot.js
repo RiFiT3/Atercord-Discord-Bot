@@ -2870,10 +2870,16 @@ function parsePlayerJoin(line) {
   return match ? cleanPlayerName(match[1]) : '';
 }
 
-const CONSOLE_CHAT_BATCH_MS = 45;
-const CONSOLE_CHAT_BATCH_MAX_MS = 220;
+// A single line is forwarded as soon as it arrives. Only a burst is grouped
+// into one message, and then for a very short window, so spam still appears
+// almost instantly instead of waiting out a fixed delay.
+const CONSOLE_CHAT_BATCH_MS = 25;
 const CONSOLE_CHAT_BATCH_SIZE = 20;
 const CONSOLE_CHAT_BACKLOG = 200;
+// Messages kept in flight at once. Discord allows five requests per five
+// seconds per channel; two parallel sends keeps a spam burst moving without
+// tripping the limit and creating a long retry backlog.
+const CONSOLE_CHAT_MAX_INFLIGHT = 2;
 
 function consoleChatLine(chat, showHeads, guildId) {
   // Reuse a head emoji that was uploaded by an older version when one is
@@ -2914,13 +2920,36 @@ const HEAD_PREPARE_TIMEOUT_MS = 2_500;
 // never stall on the skin hosts, so they give up quickly and fall back to names.
 const HEAD_PREPARE_COMMAND_TIMEOUT_MS = 1_200;
 
+// Upload a missing face once, then remember it for a few minutes. Returning
+// players and a spamming player then cost no head lookup, and a face that is
+// still uploading is not requested twice.
+const HEAD_LOOKUP_TTL_MS = 10 * 60_000;
+const headLookups = new Map();
+
+function headKnown(name, guildId) {
+  const key = String(guildId || '') + ':' + String(name || '').toLowerCase();
+  const seen = headLookups.get(key);
+  return seen ? Date.now() - seen < HEAD_LOOKUP_TTL_MS : false;
+}
+
+function rememberHeadLookup(names, guildId) {
+  const now = Date.now();
+  for (const name of names) {
+    const key = String(guildId || '') + ':' + String(name).toLowerCase();
+    headLookups.delete(key);
+    headLookups.set(key, now);
+  }
+  while (headLookups.size > HEAD_CACHE_LIMIT) headLookups.delete(headLookups.keys().next().value);
+}
+
 async function prepareConsoleChatHeads(chats, guildId, client = activeClient, uploader = syncHeadEmojis, timeoutMs = HEAD_PREPARE_TIMEOUT_MS) {
   if (!client) return;
   const names = [...new Set(chats.map((chat) => cleanPlayerName(chat.player)).filter(Boolean))]
-    .filter((name) => !headEmoji(name, guildId));
+    .filter((name) => !headEmoji(name, guildId) && !headKnown(name, guildId));
   if (!names.length) return;
   const guild = client.guilds.cache.get(String(guildId)) || null;
-  const work = Promise.all(names.map((name) => ensureHeadEmoji(name, guildId, guild, client, uploader)));
+  const work = Promise.all(names.map((name) => ensureHeadEmoji(name, guildId, guild, client, uploader)))
+    .finally(() => rememberHeadLookup(names, guildId));
   let timer = null;
   const deadline = new Promise((resolve) => {
     timer = setTimeout(resolve, timeoutMs);
@@ -2961,16 +2990,54 @@ async function relayConsoleChats(link, chats) {
   }
 }
 
+// Small FIFO limiter: lets a few sends run at once instead of one at a time.
+function createLimiter(max) {
+  let active = 0;
+  const waiting = [];
+  const release = () => {
+    active -= 1;
+    const next = waiting.shift();
+    if (next) {
+      active += 1;
+      next();
+    }
+  };
+  return {
+    acquire: () => new Promise((resolve) => {
+      if (active < max) {
+        active += 1;
+        resolve();
+        return;
+      }
+      waiting.push(resolve);
+    }),
+    release,
+  };
+}
+
 function flushConsoleChats(state) {
-  if (!state) return;
+  if (!state) return null;
   if (state.batchTimer) clearTimeout(state.batchTimer);
   state.batchTimer = null;
   const chats = state.pendingChats.splice(0);
-  state.batchStartedAt = 0;
-  if (!chats.length || state.closed) return;
-  state.queue = state.queue
-    .then(() => relayConsoleChats(state.link, chats))
-    .catch((err) => console.warn('[console] could not forward chat: ' + err.message));
+  if (!chats.length || state.closed) return null;
+  // Sends run in parallel (bounded by CONSOLE_CHAT_MAX_INFLIGHT) instead of
+  // one after another, so a burst is not serialized behind each message's
+  // REST round-trip.
+  const task = async () => {
+    try {
+      await state.inflight.acquire();
+      try {
+        await relayConsoleChats(state.link, chats);
+      } finally {
+        state.inflight.release();
+      }
+    } catch (err) {
+      console.warn('[console] could not forward chat: ' + err.message);
+    }
+  };
+  state.queue = state.queue.then(task).catch(() => {});
+  return state.queue;
 }
 
 function queueConsoleChat(state, chat) {
@@ -2979,13 +3046,13 @@ function queueConsoleChat(state, chat) {
   // rate limit turning rapid chat into a multi-second backlog.
   if (state.pendingChats.length >= CONSOLE_CHAT_BACKLOG) state.pendingChats.shift();
   state.pendingChats.push(chat);
-  if (!state.batchStartedAt) state.batchStartedAt = Date.now();
-  const elapsed = Date.now() - state.batchStartedAt;
-  if (state.pendingChats.length >= CONSOLE_CHAT_BATCH_SIZE || elapsed >= CONSOLE_CHAT_BATCH_MAX_MS) {
+  // The first line of a burst is never delayed; grouping only starts once a
+  // second line lands inside the same short window.
+  if (state.pendingChats.length >= CONSOLE_CHAT_BATCH_SIZE) {
     flushConsoleChats(state);
     return;
   }
-  if (state.batchTimer) clearTimeout(state.batchTimer);
+  if (state.batchTimer) return;
   state.batchTimer = setTimeout(() => flushConsoleChats(state), CONSOLE_CHAT_BATCH_MS);
   state.batchTimer.unref?.();
 }
@@ -3340,11 +3407,11 @@ function syncConsoleForLink(link, attempt = 0) {
     reconnectTimer: null,
     batchTimer: null,
     lastConsoleCloseLogAt: 0,
-    batchStartedAt: 0,
     createdAt: Date.now(),
     openedAt: 0,
     lastStartRetryAt: 0,
     pendingChats: [],
+    inflight: createLimiter(CONSOLE_CHAT_MAX_INFLIGHT),
     queue: Promise.resolve(),
   };
   consoleStreams.set(link.id, state);

@@ -1957,8 +1957,8 @@ function statusEmbed(link, status, guildId = null, showHeads = true) {
   const version = cleanVersion(status.version || '');
   if (software || version) embed.addFields({ name: 'Software', value: `${software || 'Java'} ${version}`.trim(), inline: true });
   if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
-  if (status.online && status.players?.list?.length && !showHeads) {
-    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list).join('\n').slice(0, 1000) });
+  if (status.online && status.players?.list?.length) {
+    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list, guildId, showHeads).join('\n').slice(0, 1000) });
   }
   if (status.motd) embed.addFields({ name: 'MOTD', value: status.motd.slice(0, 1000) });
   embed.setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` });
@@ -2831,46 +2831,22 @@ const CONSOLE_CHAT_BATCH_MAX_MS = 220;
 const CONSOLE_CHAT_BATCH_SIZE = 20;
 const CONSOLE_CHAT_BACKLOG = 200;
 
-// Discord renders an embed author icon from any public HTTPS image. Using the
-// skin host directly avoids storing one emoji per player (which slowly fills
-// the application/guild emoji slots and counts as uploaded storage).
-function playerHeadImage(name) {
-  const clean = cleanPlayerName(name);
-  return clean ? 'https://mc-heads.net/avatar/' + encodeURIComponent(clean) + '/64' : '';
+function consoleChatLine(chat, showHeads, guildId) {
+  // Reuse a head emoji that was uploaded by an older version when one is
+  // already available. This lookup never uploads, so live chat cannot consume
+  // new emoji slots. Players without a cached face simply keep a plain name
+  // instead of the old 👤 placeholder.
+  const head = showHeads ? headEmoji(chat.player, guildId) : '';
+  const prefix = head ? head + ' ' : '';
+  return (prefix + '**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
 }
 
-function playerHeadEmbed(name, description = 'Online') {
-  const clean = cleanPlayerName(name) || 'Player';
-  const embed = new EmbedBuilder()
-    .setColor(0x5865f2)
-    .setAuthor({ name: clean })
-    .setDescription(String(description || 'Online').slice(0, 256));
-  const iconURL = playerHeadImage(clean);
-  if (iconURL) embed.setAuthor({ name: clean, iconURL });
-  return embed;
-}
-
-function consoleChatEmbed(chat) {
-  const name = cleanPlayerName(chat.player) || 'Player';
-  const embed = new EmbedBuilder()
-    .setColor(0x5865f2)
-    .setAuthor({ name })
-    .setDescription(String(chat.message || '…').slice(0, 4096));
-  const iconURL = playerHeadImage(name);
-  if (iconURL) embed.setAuthor({ name, iconURL });
-  return embed;
-}
-
-function consoleChatLine(chat) {
-  return ('**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
-}
-
-function chunkConsoleChats(chats) {
+function chunkConsoleChats(chats, showHeads, guildId) {
   const chunks = [];
   let chunk = [];
   let length = 0;
   for (const chat of chats) {
-    const lineLength = consoleChatLine(chat).length;
+    const lineLength = consoleChatLine(chat, showHeads, guildId).length;
     const nextLength = length + (chunk.length ? 1 : 0) + lineLength;
     if (chunk.length && nextLength > 1900) {
       chunks.push(chunk);
@@ -2879,27 +2855,6 @@ function chunkConsoleChats(chats) {
     }
     chunk.push(chat);
     length += (chunk.length > 1 ? 1 : 0) + lineLength;
-  }
-  if (chunk.length) chunks.push(chunk);
-  return chunks;
-}
-
-function chunkConsoleChatEmbeds(chats) {
-  // Discord limits one message to ten embeds and 6000 characters across all
-  // embed text. A full Minecraft chat line can be 1200 characters, so ten
-  // embeds would otherwise be rejected and the whole batch lost.
-  const chunks = [];
-  let chunk = [];
-  let length = 0;
-  for (const chat of chats) {
-    const size = String(chat.player || '').length + String(chat.message || '').length + 40;
-    if (chunk.length && (chunk.length >= 10 || length + size > 5500)) {
-      chunks.push(chunk);
-      chunk = [];
-      length = 0;
-    }
-    chunk.push(chat);
-    length += size;
   }
   if (chunk.length) chunks.push(chunk);
   return chunks;
@@ -2917,19 +2872,9 @@ async function relayConsoleChats(link, chats) {
   const latest = getGuildSettings(link.guildId);
   if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id) return;
 
-  if (latest.playerHeads) {
-    // Each chat gets its own embed author so every player keeps their own head
-    // without any upload.
-    for (const group of chunkConsoleChatEmbeds(chats)) {
-      await channel.send({ embeds: group.map(consoleChatEmbed), allowedMentions: { parse: [] } });
-      rememberSentChats(link, channel.id, group);
-    }
-    return;
-  }
-
-  const chunks = chunkConsoleChats(chats);
+  const chunks = chunkConsoleChats(chats, latest.playerHeads, link.guildId);
   for (const chunk of chunks) {
-    const content = chunk.map(consoleChatLine).join('\n').slice(0, 2000);
+    const content = chunk.map((chat) => consoleChatLine(chat, latest.playerHeads, link.guildId)).join('\n').slice(0, 2000);
     await channel.send({ content, allowedMentions: { parse: [] } });
     rememberSentChats(link, channel.id, chunk);
   }
@@ -3738,10 +3683,15 @@ async function startStatusNotification(link, userId, action = 'start', interacti
   return job;
 }
 
-// Player names on one line each. Skin heads are rendered as embed author
-// icons instead of uploaded emoji, so this text stays plain.
-function playerLines(names) {
-  return [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
+// Player names on one line each, reusing a cached square head emoji when the
+// bot already has one. Nothing here uploads, so names never add emoji storage.
+function playerLines(names, guildId = null, showHeads = true) {
+  const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
+  return unique.map((name) => {
+    if (!showHeads) return name;
+    const head = headEmoji(name, guildId);
+    return head ? head + ' ' + name : name;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -4473,22 +4423,10 @@ class BotManager {
     }
     const settings = getGuildSettings(interaction.guildId);
     const embed = statusEmbed(link, status, interaction.guildId, settings.playerHeads);
-    const embeds = [embed];
-    const list = status.players?.list || [];
-    if (settings.playerHeads && status.online && list.length) {
-      // One status embed plus up to nine player cards stays inside Discord's
-      // ten-embed message limit. A tenth player is listed by name below.
-      const headCount = Math.min(list.length, 9);
-      embeds.push(...list.slice(0, headCount).map((name) => playerHeadEmbed(name)));
-      const remaining = list.slice(headCount);
-      if (remaining.length) {
-        embed.addFields({ name: `Online players (${list.length})`, value: playerLines(remaining).join('\n').slice(0, 1000) });
-      }
-    }
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`copyaddr:${link.id}`).setLabel('Copy address').setEmoji('📋').setStyle(ButtonStyle.Secondary),
     );
-    return this.reply(interaction, { embeds, components: [row] });
+    return this.reply(interaction, { embeds: [embed], components: [row] });
   }
 
   async handleCopyAddress(interaction) {
@@ -4543,29 +4481,11 @@ class BotManager {
     }
     const list = status.players?.list || [];
     const settings = getGuildSettings(interaction.guildId);
-    const address = editionAddress(displayAddress(link), { ...link, ...status });
-    const count = `${status.players?.online || list.length}/${status.players?.max || 20}`;
-    if (!list.length) {
-      const embed = new EmbedBuilder()
-        .setColor(0x10b981)
-        .setTitle('👥 Players')
-        .setDescription(`${address}\n\nNo player names were returned by the server.`)
-        .addFields({ name: 'Count', value: `\`${count}\``, inline: true })
-        .setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` })
-        .setTimestamp();
-      return this.reply(interaction, { embeds: [embed] });
-    }
-    if (settings.playerHeads) {
-      return this.reply(interaction, {
-        content: `**👥 Players** · ${address}\n**${count}** online`,
-        embeds: list.slice(0, 10).map((name) => playerHeadEmbed(name)),
-      });
-    }
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle('👥 Players')
-      .setDescription(`${address}\n\n${playerLines(list).join('\n').slice(0, 3300)}`)
-      .addFields({ name: 'Count', value: `\`${count}\``, inline: true })
+      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId, settings.playerHeads).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
+      .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
       .setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` })
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });

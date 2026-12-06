@@ -58,7 +58,7 @@ Replies are private. Run `/configure` again to switch servers.
 Run `/settings` as someone with **Manage Server**. The panel has four toggles:
 
 - **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored. The console reconnects automatically after the bot or server restarts and while the Aternos server is offline, so reselecting the channel is not needed.
-- **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`. Heads are loaded from the public Minecraft skin service as embed icons, so the bot does not upload emoji or use application/guild emoji slots for them.
+- **Player heads** turns the chat head icon on or off next to player names in live chat, `/status`, and `/players`. It reuses the square head emoji the bot already uploaded in earlier versions and never uploads new ones. A player without a cached head is shown as a plain name, not a circle or a 👤 placeholder. No new emoji slots are used.
 - **Auto status** notifies the person who used `/start` or `/restart` when the server comes online. It removes that command's reply and sends the online update as an ephemeral message only they can see, including the Aternos offline countdown when available. If the interaction has expired, it falls back to a DM. Stopping a server does not send an auto status notice.
 - **Queue confirm** accepts Aternos's **Confirm Now** queue prompt automatically. It is on by default and retries for a short time if Aternos rejects the first click. Turn it off to confirm manually.
 

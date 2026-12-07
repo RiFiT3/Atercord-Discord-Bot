@@ -2692,7 +2692,7 @@ function settingsChannelPanel(guildId) {
       .setDescription(
         'Channel: ' + channel + '\n'
         + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
-        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact embed with a square player-head thumbnail; deaths use a red chat message.',
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact embed with the square player head inline with the text.',
       )],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -3255,27 +3255,17 @@ function cleanAlertText(value) {
   return String(value).replace(/\x60/g, "'").replace(/\r?\n/g, ' ').trim();
 }
 
-function headEmojiUrl(name, guildId = null) {
-  const token = headEmoji(name, guildId);
-  const match = /^<a?:[^:]+:(\d+)>$/.exec(token);
-  return match ? 'https://cdn.discordapp.com/emojis/' + match[1] + '.png' : '';
-}
-
-function consoleAchievementEmbed(event, headUrl = '') {
+function consoleAchievementEmbed(event, head = '') {
   const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
   const title = cleanAlertText(achievementTitle(event)).slice(0, 120);
-  const ansiColor = event.kind === 'challenge' ? '1;35' : '1;32';
-  const fence = String.fromCharCode(96, 96, 96);
-  const description = fence + 'ansi\n\u001b[0;37m' + sentence
-    + ' \u001b[' + ansiColor + 'm' + title + '\u001b[0m\n' + fence;
-  const embed = new EmbedBuilder()
+  // Keep the same custom emoji used by live chat: it renders as a small square
+  // head on the same baseline as the sentence. Discord cannot render custom
+  // emoji inside an ANSI code block, so the embed sidebar carries the
+  // green/purple achievement color while the line stays compact.
+  const description = (head ? head + ' ' : '') + sentence + ' ' + title;
+  return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0x9b59b6 : 0x57f287)
     .setDescription(description);
-  // Discord masks author icons into circles and cannot render a custom emoji
-  // inside an ANSI code block. A square thumbnail keeps the player head square
-  // while the description stays a single colored line.
-  if (headUrl) embed.setThumbnail(headUrl);
-  return embed;
 }
 
 function consoleEventMessage(event) {
@@ -3304,9 +3294,9 @@ async function relayConsoleEventForLink(link, event) {
     if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id || !consoleEventEnabled(latest, event)) return;
   }
   if (event.type === 'achievement') {
-    const headUrl = latest.playerHeads ? headEmojiUrl(event.player, link.guildId) : '';
+    const head = latest.playerHeads ? headEmoji(event.player, link.guildId) : '';
     await channel.send({
-      embeds: [consoleAchievementEmbed(event, headUrl)],
+      embeds: [consoleAchievementEmbed(event, head)],
       allowedMentions: { parse: [] },
     });
     return;

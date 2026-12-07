@@ -3262,14 +3262,18 @@ function consoleAchievementEmbed(event, head = '') {
   const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
   const title = cleanAlertText(event.title).slice(0, 120);
   // The sentence is bold white text and the bracketed achievement becomes one
-  // bold masked link, so [Title] reads as a colorful highlight. ASCII brackets
-  // end a masked-link label (a backslash shows up when escaped), so the
-  // brackets use fullwidth glyphs that still read as Minecraft's [Title] while
-  // inheriting the link's color and underline. The head rides in the line's
-  // leading emoji slot so it stays chat-sized instead of sitting in an author
-  // icon, thumbnail, or ANSI block.
-  const label = title.replace(/\[/g, '［').replace(/\]/g, '］');
-  const linkedTitle = '[**［' + label + '］**](' + advancementWikiUrl(title) + ')';
+  // bold masked link, so [Title] reads as a colorful highlight. Discord cannot
+  // carry a real closing bracket inside a bold link label without showing a
+  // backslash, so the open bracket is linked with the name, the name closes the
+  // link, and the closing bracket is linked straight after it: the whole
+  // [Title] still reads as one bold, colored, underlined unit. Brackets inside
+  // the title itself are swapped for parentheses so they cannot break a label.
+  const url = advancementWikiUrl(title);
+  const safeTitle = title.replace(/\[/g, '(').replace(/\]/g, ')');
+  const openLink = '[**[**](' + url + ')';
+  const nameLink = '[**' + safeTitle + '**](' + url + ')';
+  const closeLink = '[**]**](' + url + ')';
+  const linkedTitle = openLink + nameLink + closeLink;
   const description = (head ? '**' + head + '** ' : '') + '**' + sentence + '** ' + linkedTitle;
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0xAA00AA : 0x55FF55)

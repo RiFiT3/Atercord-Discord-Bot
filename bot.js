@@ -3265,10 +3265,12 @@ function consoleAchievementEmbed(event, head = '') {
   // bold masked link, so [Title] reads as a colorful highlight. ASCII brackets
   // end a masked-link label (a backslash shows up when escaped), so the
   // brackets use fullwidth glyphs that still read as Minecraft's [Title] while
-  // inheriting the link's color and underline.
+  // inheriting the link's color and underline. The head rides in the line's
+  // leading emoji slot so it stays chat-sized instead of sitting in an author
+  // icon, thumbnail, or ANSI block.
   const label = title.replace(/\[/g, '［').replace(/\]/g, '］');
   const linkedTitle = '[**［' + label + '］**](' + advancementWikiUrl(title) + ')';
-  const description = '**' + (head ? head + ' ' : '') + sentence + '** ' + linkedTitle;
+  const description = (head ? '**' + head + '** ' : '') + '**' + sentence + '** ' + linkedTitle;
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0xAA00AA : 0x55FF55)
     .setDescription(description);

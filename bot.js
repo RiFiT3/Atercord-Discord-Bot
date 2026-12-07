@@ -3258,22 +3258,16 @@ function advancementWikiUrl(title) {
   return 'https://minecraft.wiki/w/Advancement#' + encodeURIComponent(anchor);
 }
 
-function consoleAchievementEmbed(event, head = '') {
+function consoleAchievementLine(event, head = '') {
   const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
   const title = cleanAlertText(event.title).slice(0, 120);
-  // The sentence is bold white text and the achievement name is one bold masked
-  // link, so the title reads as a colorful highlight. A link label cannot hold
-  // a bracket (Discord prints the backslash when it is escaped and ends the
-  // label on a bare one), so the brackets stay outside the link: they keep
-  // Minecraft's [Title] framing while the underline stops cleanly after the
-  // name instead of running on under the sentence.
+  // Sent as a plain one-line message (no embed box). The sentence is bold and
+  // the achievement name is one bold masked link. A link label cannot hold a
+  // bracket, so the brackets stay outside the link.
   const url = advancementWikiUrl(title);
   const safeTitle = title.replace(/\[/g, '(').replace(/\]/g, ')');
   const linkedTitle = '［[**' + safeTitle + '**](' + url + ')］';
-  const description = (head ? head + ' ' : '') + '**' + sentence + '** ' + linkedTitle;
-  return new EmbedBuilder()
-    .setColor(event.kind === 'challenge' ? 0xAA00AA : 0x55FF55)
-    .setDescription(description);
+  return (head ? head + ' ' : '') + '**' + sentence + '** ' + linkedTitle;
 }
 
 function consoleEventMessage(event) {
@@ -3304,7 +3298,7 @@ async function relayConsoleEventForLink(link, event) {
   if (event.type === 'achievement') {
     const head = latest.playerHeads ? headEmoji(event.player, link.guildId) : '';
     await channel.send({
-      embeds: [consoleAchievementEmbed(event, head)],
+      content: consoleAchievementLine(event, head),
       allowedMentions: { parse: [] },
     });
     return;

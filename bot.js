@@ -2692,7 +2692,7 @@ function settingsChannelPanel(guildId) {
       .setDescription(
         'Channel: ' + channel + '\n'
         + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
-        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. They are posted as colored chat messages and use player heads when **Player heads** is on.',
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. They are posted as clean colored chat messages with no embeds or player heads.',
       )],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -3240,8 +3240,7 @@ function consoleEventEnabled(settings, event) {
   return event.type === 'achievement' ? settings.chatAchievements : settings.chatDeaths;
 }
 
-function consoleEventMessage(event, showHeads, guildId) {
-  const head = showHeads ? headEmoji(event.player, guildId) : '';
+function consoleEventMessage(event) {
   let text;
   let color;
   if (event.type === 'achievement') {
@@ -3255,32 +3254,26 @@ function consoleEventMessage(event, showHeads, guildId) {
     text = event.player + ' ' + event.detail;
     color = '31';
   }
-  // Discord only renders ANSI colors inside a code block. Keep the head
-  // outside it so the custom emoji still displays.
+  // Discord only renders ANSI colors inside a code block. Keep the alert
+  // clean: one colored Minecraft-style line, with no separate head line.
   const safeText = String(text).replace(/\x60/g, "'").replace(/\r?\n/g, ' ').slice(0, 1900);
   const fence = String.fromCharCode(96, 96, 96);
-  const block = fence + 'ansi\n\u001b[' + color + 'm' + safeText + '\u001b[0m\n' + fence;
-  return (head ? head + '\n' : '') + block;
+  return fence + 'ansi\n\u001b[' + color + 'm' + safeText + '\u001b[0m\n' + fence;
 }
 
 async function relayConsoleEventForLink(link, event) {
   if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
-  let settings = getGuildSettings(link.guildId);
+  const settings = getGuildSettings(link.guildId);
   if (!settings.liveChatChannelId || !activeClient || !consoleEventEnabled(settings, event)) return;
   let channel = activeClient.channels.cache.get(settings.liveChatChannelId);
   if (!channel) channel = await activeClient.channels.fetch(settings.liveChatChannelId).catch(() => null);
   if (!channel?.isTextBased?.()) return;
 
-  if (settings.playerHeads) {
-    await prepareConsoleChatHeads([{ player: event.player }], link.guildId).catch((err) => {
-      consoleLogLimited('eventheads:' + link.guildId, 'warn', '[console] could not prepare event head: ' + (err?.message || err), 300_000);
-    });
-  }
   if (getLink(link.id) !== link) return;
-  settings = getGuildSettings(link.guildId);
-  if (!settings.liveChatChannelId || settings.liveChatChannelId !== channel.id || !consoleEventEnabled(settings, event)) return;
+  const latest = getGuildSettings(link.guildId);
+  if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id || !consoleEventEnabled(latest, event)) return;
   await channel.send({
-    content: consoleEventMessage(event, settings.playerHeads, link.guildId),
+    content: consoleEventMessage(event),
     allowedMentions: { parse: [] },
   });
 }
@@ -3641,11 +3634,6 @@ function handleConsoleMessage(state, raw) {
   const event = parseConsoleEvent(packet.data);
   if (event) {
     if (state.replayGate) return;
-    for (const subscriber of consoleSubscribers(state.link)) {
-      const settings = getGuildSettings(subscriber.guildId);
-      if (!settings.playerHeads || !consoleEventEnabled(settings, event)) continue;
-      prepareConsoleChatHeads([{ player: event.player }], subscriber.guildId).catch(() => {});
-    }
     dispatchConsoleEvent(state, event);
     return;
   }

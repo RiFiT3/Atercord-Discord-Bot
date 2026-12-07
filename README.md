@@ -55,7 +55,7 @@ Replies are private. Run `/configure` again to switch servers.
 
 Run `/settings` as someone with **Manage Server** to control live chat, player heads, auto status, and queue confirm.
 
-Live chat has two extra toggles: **Achievements** posts green advancements and goals plus purple challenges, and **Deaths** posts red. They are sent as colored chat messages (no embeds) and use player heads when **Player heads** is on.
+Live chat has two extra toggles: **Achievements** posts green advancements and goals plus purple challenges, and **Deaths** posts red. They are sent as clean colored chat messages without embeds or player heads.
 
 Settings are stored in `atercord-settings.json`. Linked servers and cookies are stored in `atercord-links.json`. Both survive restarts if the disk is persistent. `atercord-links.json` contains session cookies — never commit it, upload it, or share it. `atercord-chat-history.json` only stores fingerprints, so it is safe to delete.
 

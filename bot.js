@@ -3261,8 +3261,9 @@ function consoleAchievementEmbed(event, head = '') {
   // Keep the same custom emoji used by live chat: it renders as a small square
   // head on the same baseline as the sentence. Discord cannot render custom
   // emoji inside an ANSI code block, so the embed sidebar carries the
-  // green/purple achievement color while the line stays compact.
-  const description = (head ? head + ' ' : '') + sentence + ' ' + title;
+  // green/purple achievement color while the title is bold.
+  const safeTitle = title.replace(/([*_~\x60])/g, '\\$1');
+  const description = (head ? head + ' ' : '') + sentence + ' **' + safeTitle + '**';
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0x9b59b6 : 0x57f287)
     .setDescription(description);

@@ -3270,7 +3270,7 @@ function consoleAchievementEmbed(event, head = '') {
   const url = advancementWikiUrl(title);
   const safeTitle = title.replace(/\[/g, '(').replace(/\]/g, ')');
   const linkedTitle = '［[**' + safeTitle + '**](' + url + ')］';
-  const description = (head ? head + ' ' : '') + '**' + sentence + '** ' + linkedTitle;
+  const description = (head ? head + ' ' : '') + '**' + sentence + '**\u2009' + linkedTitle;
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0xAA00AA : 0x55FF55)
     .setDescription(description);

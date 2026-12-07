@@ -51,22 +51,11 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 
 Replies are private. Run `/configure` again to switch servers.
 
-`/status` and `/players` always fetch a fresh Aternos status, including starting, loading, preparing, queue (with position and estimated wait), saving, stopping, and restarting states. Internal background checks are cached for up to 45 seconds to avoid rate limits.
+`/status` and `/players` always ask Aternos for a fresh status. Background checks are cached for up to 45 seconds so we don't hit rate limits.
 
-### Live chat and alerts
+Run `/settings` as someone with **Manage Server** to control live chat, player heads, auto status, and queue confirm.
 
-Run `/settings` as someone with **Manage Server**. The panel has four toggles:
-
-- **Live chats** chooses a text channel for player chat from the Aternos console. Only lines in the form `<Player> message` are forwarded. Joins, leaves, commands, and server log output are ignored. The console reconnects automatically after the bot or server restarts and while the Aternos server is offline, so reselecting the channel is not needed. Every chat line is forwarded the moment Aternos sends it, with no batching delay; up to two messages are sent at once, so spam shows up right away too.
-- **Player heads** turns the square inline head icon on or off next to player names in live chat, `/status`, and `/players`. A new player's face is uploaded before their first chat line is sent, so the message appears complete and is never edited afterwards; `/status` and `/players` also upload any missing faces before replying. The bot keeps only the newest 167 head emojis and automatically deletes the oldest, so the emoji slots and storage stay bounded. Set `HEAD_STORAGE_LIMIT` to change the cap.
-- **Auto status** notifies the person who used `/start` or `/restart` when the server comes online. It removes that command's reply and sends the online update as an ephemeral message only they can see, including the Aternos offline countdown when available. If the interaction has expired, it falls back to a DM. It checks the console's online/ready signal immediately, so the notice is sent as soon as the server finishes starting instead of waiting for the next poll. An older online notice is removed when that person runs another command or when the server is started, restarted, or stopped again. Stopping a server does not send an auto status notice.
-- **Queue confirm** accepts Aternos's **Confirm Now** queue prompt automatically. It is on by default and retries for a short time if Aternos rejects the first click. Turn it off to confirm manually.
-
-Queue progress is always posted back to the `/start` or `/restart` reply as **🕓 Waiting in queue**, with the queue position and estimated wait. When the server reaches the front, the reply changes to the confirmation state. Queue watching does not require Auto status to be on.
-
-Settings are stored in `atercord-settings.json`. Linked servers and their Aternos cookies are stored in `atercord-links.json`. Both files are restored automatically after the bot, computer, or container restarts when the disk is persistent. `atercord-links.json` is owner-only and contains session cookies: never commit it, upload it, or share it.
-
-A small `atercord-chat-history.json` records one-way fingerprints of the last forwarded chat lines. It lets a restarted bot skip Aternos's replayed console backlog without posting deleted chat again. It never stores chat text or player cookies, and live repeated messages are not deduplicated.
+Settings are stored in `atercord-settings.json`. Linked servers and cookies are stored in `atercord-links.json`. Both survive restarts if the disk is persistent. `atercord-links.json` contains session cookies — never commit it, upload it, or share it. `atercord-chat-history.json` only stores fingerprints, so it is safe to delete.
 
 ## Setup
 

@@ -2692,7 +2692,7 @@ function settingsChannelPanel(guildId) {
       .setDescription(
         'Channel: ' + channel + '\n'
         + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
-        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact stacked embed with the square player head and a colored achievement name.',
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact embed with the square player head and a wiki-linked achievement name.',
       )],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -3247,26 +3247,27 @@ function achievementSentence(event) {
   return event.player + ' has ' + phrase;
 }
 
-function achievementTitle(event) {
-  return '[' + event.title + ']';
-}
-
 function cleanAlertText(value) {
   return String(value).replace(/\x60/g, "'").replace(/\r?\n/g, ' ').trim();
 }
 
+function advancementWikiUrl(title) {
+  // MediaWiki section anchors use underscores for spaces, and the fragment has
+  // to be URL-encoded while keeping the anchor's punctuation readable.
+  const anchor = String(title).trim().replace(/ /g, '_');
+  return 'https://minecraft.wiki/w/Advancement#' + encodeURIComponent(anchor);
+}
+
 function consoleAchievementEmbed(event, head = '') {
   const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
-  const title = cleanAlertText(achievementTitle(event)).slice(0, 120);
-  // Stack the square emoji/name directly above the colored title. The custom
-  // emoji cannot live inside the ANSI block, but directly-stacked rows keep the
-  // notification compact while the achievement name stays brightly colored.
-  const ansiColor = event.kind === 'challenge' ? '1;35' : '1;32';
-  const fence = String.fromCharCode(96, 96, 96);
-  const description = (head ? head + ' ' : '') + sentence
-    + '\n' + fence + 'ansi\n\u001b[' + ansiColor + 'm' + title + '\u001b[0m\n' + fence;
+  const title = cleanAlertText(event.title).slice(0, 120);
+  // A masked link gives the title Discord's colorful link highlight while the
+  // custom emoji, sentence, and title all stay on one compact line.
+  const linkLabel = title.replace(/([\\[\]*_~\x60])/g, '\\$1');
+  const linkedTitle = '[' + linkLabel + '](' + advancementWikiUrl(title) + ')';
+  const description = (head ? head + ' ' : '') + sentence + ' ' + linkedTitle;
   return new EmbedBuilder()
-    .setColor(event.kind === 'challenge' ? 0x9b59b6 : 0x57f287)
+    .setColor(event.kind === 'challenge' ? 0xAA00AA : 0x55FF55)
     .setDescription(description);
 }
 

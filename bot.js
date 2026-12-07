@@ -3262,9 +3262,10 @@ function consoleAchievementEmbed(event, head = '') {
   const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
   const title = cleanAlertText(event.title).slice(0, 120);
   // A masked link gives the title Discord's colorful link highlight while the
-  // custom emoji, sentence, and title all stay on one compact line.
-  const linkLabel = title.replace(/([\\[\]*_~\x60])/g, '\\$1');
-  const linkedTitle = '[' + linkLabel + '](' + advancementWikiUrl(title) + ')';
+  // custom emoji, sentence, and title all stay on one compact line. Discord
+  // shows backslashes in masked-link labels, so the Minecraft brackets are
+  // placed just outside the link instead of being escaped inside it.
+  const linkedTitle = '[' + '[' + title + '](' + advancementWikiUrl(title) + ')]';
   const description = (head ? head + ' ' : '') + sentence + ' ' + linkedTitle;
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0xAA00AA : 0x55FF55)

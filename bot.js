@@ -1625,6 +1625,10 @@ const SETTINGS_FILE = process.env.SETTINGS_FILE || path.join(process.cwd(), 'ate
 const DEFAULT_GUILD_SETTINGS = Object.freeze({
   liveChatChannelId: '',
   playerHeads: true,
+  // Achievements and deaths are posted next to normal chat. Both are on by
+  // default and can be switched off from the live chat settings panel.
+  chatAchievements: true,
+  chatDeaths: true,
   autoStatus: false,
   // Clicking "Confirm Now" is the step that actually keeps an Aternos queue
   // reservation alive. Default it on for /start and /restart, but let server
@@ -1638,6 +1642,8 @@ function normalizeGuildSettings(raw = {}) {
   return {
     liveChatChannelId: /^\d{15,22}$/.test(channel) ? channel : '',
     playerHeads: raw.playerHeads !== false,
+    chatAchievements: raw.chatAchievements !== false,
+    chatDeaths: raw.chatDeaths !== false,
     autoStatus: raw.autoStatus === true,
     autoConfirm: raw.autoConfirm !== false,
   };
@@ -2595,6 +2601,8 @@ function settingsEmbed(guildId) {
   const botName = guildBotName(guildId);
   const channel = settings.liveChatChannelId ? '<#' + settings.liveChatChannelId + '>' : 'Not set';
   const heads = settings.playerHeads ? 'On' : 'Off';
+  const achievements = settings.chatAchievements ? 'On' : 'Off';
+  const deaths = settings.chatDeaths ? 'On' : 'Off';
   const auto = settings.autoStatus ? 'On' : 'Off';
   const confirm = settings.autoConfirm ? 'On' : 'Off';
   return new EmbedBuilder()
@@ -2602,7 +2610,7 @@ function settingsEmbed(guildId) {
     .setTitle(botName + ' Settings')
     .setDescription('Configure how ' + botName + ' posts in **' + interactionGuildName(guildId) + '**.')
     .addFields(
-      { name: '💬 Live chats', value: channel + '\nFetches player chats from the Aternos server console and sends them to the selected channel.', inline: false },
+      { name: '💬 Live chats', value: channel + '\nPlayer chat, achievements (' + achievements + '), and deaths (' + deaths + ') from the Aternos console.', inline: false },
       { name: '🧑 Player heads', value: heads + '\nTurns the chat head icon on or off next to player names.', inline: false },
       { name: '🔔 Auto status', value: auto + '\nNotifies the user who runs `/start` or `/restart` when the server comes online.', inline: false },
       { name: '✅ Queue confirm', value: confirm + '\nAccepts the Aternos **Confirm Now** prompt automatically so the queue reservation does not expire.', inline: false },
@@ -2652,6 +2660,18 @@ function settingsChannelPanel(guildId) {
     && [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(selected.type)) {
     select.setDefaultChannels([selected.id]);
   }
+  const eventToggles = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('settings:achievements')
+      .setLabel('Achievements')
+      .setEmoji('🏆')
+      .setStyle(settings.chatAchievements ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('settings:deaths')
+      .setLabel('Deaths')
+      .setEmoji('💀')
+      .setStyle(settings.chatDeaths ? ButtonStyle.Success : ButtonStyle.Secondary),
+  );
   const actions = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId('settings:liveoff')
@@ -2664,13 +2684,19 @@ function settingsChannelPanel(guildId) {
       .setEmoji('↩️')
       .setStyle(ButtonStyle.Secondary),
   );
+  const channel = settings.liveChatChannelId ? '<#' + settings.liveChatChannelId + '>' : 'Not set';
   return {
     embeds: [new EmbedBuilder()
       .setColor(0x6366f1)
-      .setTitle('💬 Live Chat Channel')
-      .setDescription('Pick a text or announcement channel. Player chats from the Aternos server console are sent there.')],
+      .setTitle('💬 Live Chat & Alerts')
+      .setDescription(
+        'Channel: ' + channel + '\n'
+        + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Both use player heads when **Player heads** is on.',
+      )],
     components: [
       new ActionRowBuilder().addComponents(select),
+      eventToggles,
       actions,
     ],
   };
@@ -3032,6 +3058,47 @@ function parsePlayerJoin(line) {
   return match ? cleanPlayerName(match[1]) : '';
 }
 
+// Console lines also carry achievements and death messages. They are only
+// forwarded when their toggle is on, and they go out as embeds so the colour
+// (green/purple for achievements, red for deaths) is visible.
+const ADVANCEMENT_PATTERN = /([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+has\s+(made the advancement|completed the challenge|reached the goal)\s+\[([^\]\r\n]{1,120})\]/i;
+const DEATH_PATTERN = /^(?:was slain\b|was shot\b|was blown up\b|was killed\b|was fireballed\b|was pummeled\b|was impaled\b|was skewered\b|was struck by lightning\b|was struck down\b|was squashed\b|was pricked\b|was stung\b|was bitten\b|was doomed\b|was smashed\b|was poked\b|was obliterated\b|was frozen\b|was burnt\b|was burned\b|was roasted\b|was mauled\b|was torn apart\b|was crushed\b|was dissolved\b|was incinerated\b|was devoured\b|drowned\b|blew up\b|fell\b|hit the ground too hard\b|experienced kinetic energy\b|tried to swim in lava\b|discovered the floor was lava\b|burned to death\b|went up in flames\b|starved to death\b|suffocated in a wall\b|withered away\b|froze to death\b|died\b|didn't want to live\b|left the confines\b|went off with a bang\b)/i;
+
+function consoleLineText(line) {
+  return stripMinecraftFormatting(String(line ?? ''))
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .replace(/\r/g, '')
+    .trim();
+}
+
+function parseConsoleEvent(line) {
+  const text = consoleLineText(line);
+  if (!text) return null;
+  // Player chat is handled separately. Skip anything that starts with the
+  // "<name>" prefix so a message about an advancement never becomes an event.
+  if (/<\s*[^<>]{1,32}\s*>/.test(text)) return null;
+
+  const advancement = text.match(ADVANCEMENT_PATTERN);
+  if (advancement) {
+    const player = cleanPlayerName(advancement[1]);
+    const title = advancement[3].trim();
+    if (!player || !title) return null;
+    const phrase = advancement[2].toLowerCase();
+    const kind = phrase.includes('challenge') ? 'challenge' : phrase.includes('goal') ? 'goal' : 'advancement';
+    return { type: 'achievement', kind, player, title };
+  }
+
+  // Strip log prefixes like "[12:34:56] [Server thread/INFO]:" before checking
+  // the death message. The name has to be the first real word on the line.
+  const body = text.replace(/^(?:\[[^\]]{1,80}\]\s*)+:?\s*/, '');
+  const death = body.match(/^([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+(.+)$/);
+  if (!death) return null;
+  const player = cleanPlayerName(death[1]);
+  const detail = death[2].trim();
+  if (!player || !detail || !DEATH_PATTERN.test(detail)) return null;
+  return { type: 'death', player, detail: detail.slice(0, 300) };
+}
+
 // Every chat line is forwarded the instant Aternos sends it. There is no
 // batching delay at all: only lines that are already waiting when a send
 // starts are joined into the same message, so ordinary chat and spam both
@@ -3167,6 +3234,86 @@ async function relayConsoleChats(link, chats) {
     }));
   }
   if (jobs.length) await Promise.allSettled(jobs);
+}
+
+function consoleEventEnabled(settings, event) {
+  return event.type === 'achievement' ? settings.chatAchievements : settings.chatDeaths;
+}
+
+function consoleEventEmbed(event, showHeads, guildId) {
+  const head = showHeads ? headEmoji(event.player, guildId) : '';
+  const prefix = head ? head + ' ' : '';
+  if (event.type === 'achievement') {
+    const phrase = event.kind === 'challenge'
+      ? 'completed the challenge'
+      : event.kind === 'goal' ? 'reached the goal' : 'made the advancement';
+    return new EmbedBuilder()
+      .setColor(event.kind === 'challenge' ? 0x9b59b6 : 0x57f287)
+      .setDescription((prefix + '**' + event.player + '** ' + phrase + '\n**' + event.title + '**').slice(0, 3900));
+  }
+  return new EmbedBuilder()
+    .setColor(0xed4245)
+    .setDescription((prefix + '**' + event.player + '** ' + event.detail).slice(0, 3900));
+}
+
+async function relayConsoleEventForLink(link, event) {
+  if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
+  let settings = getGuildSettings(link.guildId);
+  if (!settings.liveChatChannelId || !activeClient || !consoleEventEnabled(settings, event)) return;
+  let channel = activeClient.channels.cache.get(settings.liveChatChannelId);
+  if (!channel) channel = await activeClient.channels.fetch(settings.liveChatChannelId).catch(() => null);
+  if (!channel?.isTextBased?.()) return;
+
+  if (settings.playerHeads) {
+    await prepareConsoleChatHeads([{ player: event.player }], link.guildId).catch((err) => {
+      consoleLogLimited('eventheads:' + link.guildId, 'warn', '[console] could not prepare event head: ' + (err?.message || err), 300_000);
+    });
+  }
+  if (getLink(link.id) !== link) return;
+  settings = getGuildSettings(link.guildId);
+  if (!settings.liveChatChannelId || settings.liveChatChannelId !== channel.id || !consoleEventEnabled(settings, event)) return;
+  await channel.send({
+    embeds: [consoleEventEmbed(event, settings.playerHeads, link.guildId)],
+    allowedMentions: { parse: [] },
+  });
+}
+
+// Same fan-out rules as chat: every guild that linked this server gets the
+// event once, and each guild uses its own head emoji and toggle state.
+async function relayConsoleEvent(link, event) {
+  const channelIds = new Set();
+  const jobs = [];
+  for (const subscriber of consoleSubscribers(link)) {
+    const settings = getGuildSettings(subscriber.guildId);
+    if (!settings.liveChatChannelId || !consoleEventEnabled(settings, event)) continue;
+    if (channelIds.has(settings.liveChatChannelId)) continue;
+    channelIds.add(settings.liveChatChannelId);
+    jobs.push(relayConsoleEventForLink(subscriber, event).catch((err) => {
+      consoleLogLimited('forwardevent:' + subscriber.guildId, 'warn', '[console] could not forward event: ' + (err?.message || err), 300_000);
+    }));
+  }
+  if (jobs.length) await Promise.allSettled(jobs);
+}
+
+function dispatchConsoleEvent(state, event) {
+  if (!state || state.closed) return;
+  state.sending = (state.sending || 0) + 1;
+  const task = (async () => {
+    try {
+      await state.inflight.acquire();
+      try {
+        if (!state.closed) await relayConsoleEvent(state.link, event);
+      } finally {
+        state.inflight.release();
+      }
+    } catch (err) {
+      consoleLogLimited('consoleevent:' + (consoleStreamKey(state.link) || state.link.id), 'warn', '[console] could not post event: ' + (err?.message || err), 300_000);
+    } finally {
+      state.sending -= 1;
+      if (state.sending < CONSOLE_CHAT_MAX_INFLIGHT && state.pendingChats.length && !state.closed) flushConsoleChats(state);
+    }
+  })();
+  task.catch(() => {});
 }
 
 // Small FIFO limiter: lets a few sends run at once instead of one at a time.
@@ -3482,6 +3629,19 @@ function handleConsoleMessage(state, raw) {
   // Ignore replays of earlier console output; only new chat after the
   // stream started belongs in Discord.
   if (!state.streamReady) return;
+  // Achievements and deaths are skipped while the replay guard is active so a
+  // reconnect cannot repost old events from Aternos's console buffer.
+  const event = parseConsoleEvent(packet.data);
+  if (event) {
+    if (state.replayGate) return;
+    for (const subscriber of consoleSubscribers(state.link)) {
+      const settings = getGuildSettings(subscriber.guildId);
+      if (!settings.playerHeads || !consoleEventEnabled(settings, event)) continue;
+      prepareConsoleChatHeads([{ player: event.player }], subscriber.guildId).catch(() => {});
+    }
+    dispatchConsoleEvent(state, event);
+    return;
+  }
   const chat = parsePlayerChat(packet.data);
   if (!chat) return;
   // Suppress only the replayed prefix after a console stream starts. Once the
@@ -4808,6 +4968,16 @@ class BotManager {
         components: settingsComponents(interaction.guildId),
       });
     }
+    if (id === 'settings:achievements') {
+      const current = getGuildSettings(interaction.guildId);
+      updateGuildSettings(interaction.guildId, { chatAchievements: !current.chatAchievements });
+      return this.componentUpdate(interaction, settingsChannelPanel(interaction.guildId));
+    }
+    if (id === 'settings:deaths') {
+      const current = getGuildSettings(interaction.guildId);
+      updateGuildSettings(interaction.guildId, { chatDeaths: !current.chatDeaths });
+      return this.componentUpdate(interaction, settingsChannelPanel(interaction.guildId));
+    }
     if (id === 'settings:heads') {
       const current = getGuildSettings(interaction.guildId);
       updateGuildSettings(interaction.guildId, { playerHeads: !current.playerHeads });
@@ -5299,7 +5469,7 @@ export {
   AternosError, aternos, canonicalAddress, cleanMotd, cleanPlayerName, cleanVersion,
   copyAddress, displayAddress, editionAddress, extractLastStatus, formatAddress,
   formatCountdown, formatMotd, getActiveLink, getGuildSettings, getLinkStatus, main, mapStatus,
-  normalizeServerCookie, normalizeSession, onlineNoticeContent, parsePlayerChat, parseServerCards,
+  normalizeServerCookie, normalizeSession, onlineNoticeContent, parseConsoleEvent, parsePlayerChat, parseServerCards,
   pingMinecraftServer, removeLink, saveLink, serverEdition, statusEmbed, stripMinecraftFormatting,
   updateGuildSettings,
 };

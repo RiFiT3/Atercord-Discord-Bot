@@ -2692,7 +2692,7 @@ function settingsChannelPanel(guildId) {
       .setDescription(
         'Channel: ' + channel + '\n'
         + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
-        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact embed with the square player head inline with the text.',
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact stacked embed with the square player head and a colored achievement name.',
       )],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -3258,12 +3258,13 @@ function cleanAlertText(value) {
 function consoleAchievementEmbed(event, head = '') {
   const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
   const title = cleanAlertText(achievementTitle(event)).slice(0, 120);
-  // Keep the same custom emoji used by live chat: it renders as a small square
-  // head on the same baseline as the sentence. A masked link gives the title a
-  // colored highlight without a code block, so the head stays inline.
-  const safeTitle = title.replace(/([*_~\x60])/g, '\\$1');
-  const linkedTitle = '[**' + safeTitle + '**](https://minecraft.wiki)';
-  const description = (head ? head + ' ' : '') + sentence + ' ' + linkedTitle;
+  // Stack the square emoji/name directly above the colored title. The custom
+  // emoji cannot live inside the ANSI block, but directly-stacked rows keep the
+  // notification compact while the achievement name stays brightly colored.
+  const ansiColor = event.kind === 'challenge' ? '1;35' : '1;32';
+  const fence = String.fromCharCode(96, 96, 96);
+  const description = (head ? head + ' ' : '') + sentence
+    + '\n' + fence + 'ansi\n\u001b[' + ansiColor + 'm' + title + '\u001b[0m\n' + fence;
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0x9b59b6 : 0x57f287)
     .setDescription(description);

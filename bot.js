@@ -3259,11 +3259,11 @@ function consoleAchievementEmbed(event, head = '') {
   const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
   const title = cleanAlertText(achievementTitle(event)).slice(0, 120);
   // Keep the same custom emoji used by live chat: it renders as a small square
-  // head on the same baseline as the sentence. Discord cannot render custom
-  // emoji inside an ANSI code block, so the embed sidebar carries the
-  // green/purple achievement color while the title is bold.
+  // head on the same baseline as the sentence. A masked link gives the title a
+  // colored highlight without a code block, so the head stays inline.
   const safeTitle = title.replace(/([*_~\x60])/g, '\\$1');
-  const description = (head ? head + ' ' : '') + sentence + ' **' + safeTitle + '**';
+  const linkedTitle = '[**' + safeTitle + '**](https://minecraft.wiki)';
+  const description = (head ? head + ' ' : '') + sentence + ' ' + linkedTitle;
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0x9b59b6 : 0x57f287)
     .setDescription(description);

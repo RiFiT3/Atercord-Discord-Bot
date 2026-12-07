@@ -3261,14 +3261,14 @@ function advancementWikiUrl(title) {
 function consoleAchievementEmbed(event, head = '') {
   const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
   const title = cleanAlertText(event.title).slice(0, 120);
-  // A masked link gives the title Discord's colorful link highlight while the
-  // custom emoji, sentence, and title all stay on one compact line. An ASCII
-  // closing bracket would end the link label (or show a backslash when
-  // escaped), so use fullwidth square brackets inside the label: they inherit
-  // the link color and keep the whole bracketed name highlighted and bold.
+  // A masked link gives the bracketed title Discord's bright link color while
+  // the custom emoji, sentence, and title all stay on one compact line. Discord
+  // cannot keep ASCII brackets inside a link label (they escape or end the
+  // link), so the brackets use fullwidth glyphs that still read as Minecraft's
+  // [Title] but inherit the link's color and underline.
   const label = title.replace(/\[/g, '［').replace(/\]/g, '］');
-  const linkedTitle = '[［' + label + '］](' + advancementWikiUrl(title) + ')';
-  const description = '**' + (head ? head + ' ' : '') + sentence + ' ' + linkedTitle + '**';
+  const linkedTitle = '[**［' + label + '］**](' + advancementWikiUrl(title) + ')';
+  const description = (head ? head + ' ' : '') + sentence + ' ' + linkedTitle;
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0xAA00AA : 0x55FF55)
     .setDescription(description);

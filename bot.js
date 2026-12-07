@@ -3242,23 +3242,33 @@ function consoleEventEnabled(settings, event) {
 
 function consoleEventMessage(event) {
   let text;
+  let title = '';
   let color;
   if (event.type === 'achievement') {
     const phrase = event.kind === 'challenge'
       ? 'completed the challenge'
       : event.kind === 'goal' ? 'reached the goal' : 'made the advancement';
-    text = event.player + ' has ' + phrase + ' [' + event.title + ']';
-    // Minecraft uses green for advancements/goals and purple for challenges.
-    color = event.kind === 'challenge' ? '35' : '32';
+    // Minecraft leaves the sentence in the normal chat color and colors only
+    // the bracketed advancement name. Keep the name bold: green for
+    // advancements/goals and purple for challenges.
+    text = event.player + ' has ' + phrase + ' ';
+    title = '[' + event.title + ']';
+    color = event.kind === 'challenge' ? '1;35' : '1;32';
   } else {
     text = event.player + ' ' + event.detail;
     color = '31';
   }
   // Discord only renders ANSI colors inside a code block. Keep the alert
-  // clean: one colored Minecraft-style line, with no separate head line.
-  const safeText = String(text).replace(/\x60/g, "'").replace(/\r?\n/g, ' ').slice(0, 1900);
+  // clean: one Minecraft-style line, with no separate head line.
+  const clean = (value) => String(value).replace(/\x60/g, "'").replace(/\r?\n/g, ' ');
+  const safeText = clean(text).slice(0, 1900);
+  const safeTitle = clean(title).slice(0, 1900);
   const fence = String.fromCharCode(96, 96, 96);
-  return fence + 'ansi\n\u001b[' + color + 'm' + safeText + '\u001b[0m\n' + fence;
+  const colored = safeText + (safeTitle ? '\u001b[' + color + 'm' + safeTitle + '\u001b[0m' : '');
+  const painted = title
+    ? colored
+    : '\u001b[' + color + 'm' + safeText + '\u001b[0m';
+  return fence + 'ansi\n' + painted + '\n' + fence;
 }
 
 async function relayConsoleEventForLink(link, event) {

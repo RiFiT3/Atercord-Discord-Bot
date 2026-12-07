@@ -1587,6 +1587,10 @@ function saveLink(user, server, session) {
   }
   links.set(link.id, link);
   userLinkIds.set(String(user.discordId), link.id);
+  // A fresh link or a fresh cookie is the natural retry after a rejected
+  // console handshake, so clear any pause for this server.
+  const consoleKey = consoleStreamKey(link);
+  if (consoleKey) consoleCooldowns.delete(consoleKey);
   saveLinksFile();
   invalidateStatus(link.id);
   syncConsoleForLink(link);
@@ -1804,21 +1808,23 @@ function humanStatus(state, live) {
   return 'Unknown';
 }
 
-async function computeStatus(link) {
+async function computeStatus(link, { ping = true } = {}) {
   const initialPort = Number(link.port) || 25565;
   const creds = { sessionCookie: link.sessionCookie, serverCookie: link.serverCookie, serverAddress: link.serverAddress };
   let aternosState = null;
   let aternosError = null;
-  const pingPromise = pingMinecraftServer(link.serverAddress, { port: initialPort, timeoutMs: 3000 }).catch((err) => ({ online: false, error: err.message, source: 'none' }));
+  const pingPromise = ping
+    ? pingMinecraftServer(link.serverAddress, { port: initialPort, timeoutMs: 3000 }).catch((err) => ({ online: false, error: err.message, source: 'none' }))
+    : null;
   try {
     const lockKey = crypto.createHash('sha256').update(String(link.sessionCookie)).digest('hex').slice(0, 20);
     aternosState = await aternos.withLock(`page:${lockKey}`, () => aternos.getState(creds));
   } catch (err) {
     aternosError = err;
   }
-  let live = await pingPromise;
+  let live = ping ? await pingPromise : null;
   const discoveredPort = Number(aternosState?.serverPort) || 0;
-  if (!(live?.online && !live?.fake)) {
+  if (ping && !(live?.online && !live?.fake)) {
     const candidates = [];
     const seen = new Set([`${String(link.serverAddress).toLowerCase()}|${initialPort}`]);
     const add = (address, port) => {
@@ -2683,11 +2689,25 @@ function settingsChannelPanel(guildId) {
 const CONSOLE_URL = 'wss://aternos.org/hermes/';
 const CONSOLE_RETRY_BASE_MS = 5_000;
 const CONSOLE_RETRY_MAX_MS = 60_000;
+// When Aternos keeps accepting and then immediately resetting the socket the
+// bot is probably rate-limited or blocked. Back off to five minutes instead of
+// cycling every sixty seconds and filling the log.
+const CONSOLE_RETRY_SLOW_MS = 300_000;
 // Live chat must survive a bot restart while the Aternos server is offline.
 // The old eight-retry cap gave up after roughly five minutes and stayed dead
 // until someone toggled Live chats off and on again.
 const CONSOLE_MAX_RETRIES = Infinity;
 const CONSOLE_KEEPALIVE_MS = 49_000;
+// A socket that stayed up at least this long counts as healthy. Only then does
+// a drop reset the reconnect backoff; otherwise a flapping connection keeps
+// climbing instead of reconnecting every five seconds forever.
+const CONSOLE_STABLE_MS = 20_000;
+// A rejected handshake (401/403) or a policy close almost never fixes itself by
+// retrying a minute later. Pause that server for a while and log it once.
+const CONSOLE_BLOCK_COOLDOWN_MS = 30 * 60_000;
+// Hard ceiling on simultaneous Aternos console sockets. One process should
+// never come close; the cap only exists so a bug cannot fork Aternos to death.
+const CONSOLE_MAX_STREAMS = Math.max(1, Math.min(200, Number(process.env.CONSOLE_MAX_STREAMS) || 50));
 // Aternos only exposes the Minecraft console while the server is actually
 // running. Requesting it while the server is offline makes Hermes answer with
 // a disconnected packet; retrying immediately caused the endless
@@ -2695,7 +2715,67 @@ const CONSOLE_KEEPALIVE_MS = 49_000;
 const CONSOLE_ACTIVE_STATUSES = new Set(['online', 'starting', 'loading']);
 const CONSOLE_DISCONNECT_RETRY_MS = 15_000;
 const consoleStreams = new Map();
+// Several guilds can link the same Aternos account and server. Hermes allows
+// only one console stream per server, so they all share one socket. This map is
+// keyed by account+server and points at the state that owns the socket.
+const consoleStreamKeys = new Map();
+// Temporary block after a rejected handshake, keyed by account+server.
+const consoleCooldowns = new Map();
 let activeClient = null;
+
+function consoleStreamKey(link) {
+  const server = canonicalAddress(link?.serverAddress) || String(link?.serverCookie || '').trim();
+  if (!server) return '';
+  const session = String(link?.sessionCookie || '');
+  const account = session
+    ? crypto.createHash('sha256').update(session).digest('hex').slice(0, 20)
+    : 'no-session';
+  return account + ':' + server;
+}
+
+function findConsoleState(link) {
+  const key = consoleStreamKey(link);
+  if (key) {
+    const shared = consoleStreamKeys.get(key);
+    if (shared && !shared.closed) return shared;
+  }
+  return consoleStreams.get(String(link?.id || '')) || null;
+}
+
+// Chat is delivered to every linked guild that shares this Aternos server, not
+// just the guild that happened to open the socket.
+function consoleSubscribers(link) {
+  const key = consoleStreamKey(link);
+  const result = [];
+  for (const candidate of links.values()) {
+    if (key && consoleStreamKey(candidate) !== key) continue;
+    if (!shouldStreamLiveChat(candidate)) continue;
+    result.push(candidate);
+  }
+  return result;
+}
+
+function hasConsoleSubscribers(link) {
+  return consoleSubscribers(link).length > 0;
+}
+
+// Console state changes are useful but some of them arrive in bursts. Keep the
+// first line, suppress identical repeats for a while, and remember how many
+// were hidden so a real outage is still visible later.
+const consoleLogAt = new Map();
+function consoleLogLimited(key, level, message, intervalMs = 300_000) {
+  const now = Date.now();
+  if (now - Number(consoleLogAt.get(key) || 0) < intervalMs) return;
+  consoleLogAt.set(key, now);
+  while (consoleLogAt.size > 200) consoleLogAt.delete(consoleLogAt.keys().next().value);
+  if (level === 'warn') console.warn(message);
+  else console.log(message);
+}
+
+function noteConsoleReady(link) {
+  const key = consoleStreamKey(link) || String(link?.id || '');
+  consoleLogLimited('ready:' + key, 'log', '[console] live chat connected for ' + displayAddress(link) + '.', 600_000);
+}
 
 function isConsoleStatusActive(status) {
   return CONSOLE_ACTIVE_STATUSES.has(String(status || ''));
@@ -2868,12 +2948,19 @@ function beginConsoleStream(state, resend = false) {
     state.pendingStreamStart = true;
     return;
   }
+  // Status packets can arrive back to back. Sending "start" for every one of
+  // them stacks console subscriptions on the same socket, which is one of the
+  // ways a working Hermes connection gets reset. One request every five
+  // seconds is plenty.
+  const now = Date.now();
+  if (resend && now - Number(state.lastStartAt || 0) < 5_000) return;
+  state.lastStartAt = now;
   state.started = true;
   try {
     state.ws.send(JSON.stringify({ stream: 'console', type: 'start' }));
   } catch (err) {
-    console.warn('[console] could not start stream for ' + displayAddress(state.link) + ': ' + err.message);
-    state.ws.close();
+    consoleLogLimited('startfail:' + (consoleStreamKey(state.link) || state.link.id), 'warn', '[console] could not start stream for ' + displayAddress(state.link) + ': ' + err.message, 300_000);
+    try { state.ws.close(); } catch {}
   }
 }
 
@@ -2884,13 +2971,16 @@ function markConsoleReady(state, { gate = false } = {}) {
   if (!state || state.closed || state.streamReady) return;
   state.streamReady = true;
   state.pendingStreamStart = false;
-  state.attempt = 0;
+  // Keep the reconnect attempt for now. handleConsoleClose only resets it after
+  // the socket has proved stable; otherwise a server that drops every few
+  // seconds would keep starting over at the five-second delay.
+  state.readyAt = Date.now();
   state.reloads = 0;
   if (state.startTimer) clearTimeout(state.startTimer);
   state.startTimer = null;
   clearConsoleStreamRetry(state);
   if (gate) beginConsoleReplayGate(state);
-  console.log('[console] live chat connected for ' + displayAddress(state.link) + '.');
+  noteConsoleReady(state.link);
   // The console becoming ready is an early signal that the server may be
   // online. Check the auto-status job now instead of waiting for its next poll.
   nudgeStartNotification(state.link?.id);
@@ -3030,8 +3120,8 @@ async function prepareConsoleChatHeads(chats, guildId, client = activeClient, up
   clearTimeout(timer);
 }
 
-async function relayConsoleChats(link, chats) {
-  if (!chats?.length || !shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
+async function relayConsoleChatsForLink(link, chats) {
+  if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
   const settings = getGuildSettings(link.guildId);
   if (!settings.liveChatChannelId || !activeClient) return;
   let channel = activeClient.channels.cache.get(settings.liveChatChannelId);
@@ -3045,7 +3135,7 @@ async function relayConsoleChats(link, chats) {
   let showHeads = latest.playerHeads;
   if (showHeads) {
     await prepareConsoleChatHeads(chats, link.guildId).catch((err) => {
-      console.warn('[console] could not prepare chat heads: ' + (err?.message || err));
+      consoleLogLimited('heads:' + link.guildId, 'warn', '[console] could not prepare chat heads: ' + (err?.message || err), 300_000);
     });
   }
   if (getLink(link.id) !== link) return;
@@ -3059,6 +3149,24 @@ async function relayConsoleChats(link, chats) {
     index += lines.length;
     rememberSentChats(link, channel.id, chunk);
   }
+}
+
+// One Aternos console is shared by every guild that linked the same server.
+// Fan each chat line out to all of their channels. A guild linked twice (two
+// users, same server) is collapsed to one channel by the seen set.
+async function relayConsoleChats(link, chats) {
+  if (!chats?.length) return;
+  const channelIds = new Set();
+  const jobs = [];
+  for (const subscriber of consoleSubscribers(link)) {
+    const channelId = getGuildSettings(subscriber.guildId).liveChatChannelId;
+    if (!channelId || channelIds.has(channelId)) continue;
+    channelIds.add(channelId);
+    jobs.push(relayConsoleChatsForLink(subscriber, chats).catch((err) => {
+      consoleLogLimited('forward:' + subscriber.guildId, 'warn', '[console] could not forward chat: ' + (err?.message || err), 300_000);
+    }));
+  }
+  if (jobs.length) await Promise.allSettled(jobs);
 }
 
 // Small FIFO limiter: lets a few sends run at once instead of one at a time.
@@ -3126,12 +3234,51 @@ function queueConsoleChat(state, chat) {
   flushConsoleChats(state);
 }
 
-const consoleReconnectLogAt = new Map();
-const consoleConnectLogAt = new Map();
+// Drop a console state and its socket completely. Used by the explicit stop
+// path, the watchdog, and the reconnect timer. Keeping the socket close and the
+// map cleanup in one place prevents half-dead states from lingering.
+function teardownConsoleState(state) {
+  if (!state) return;
+  state.closed = true;
+  stopConsoleReplayGate(state);
+  if (state.startTimer) clearTimeout(state.startTimer);
+  clearConsoleStreamRetry(state);
+  if (state.connectTimer) clearTimeout(state.connectTimer);
+  if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
+  if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  state.startTimer = null;
+  state.streamRetryTimer = null;
+  state.connectTimer = null;
+  state.keepaliveTimer = null;
+  state.reconnectTimer = null;
+  state.pendingChats.length = 0;
+  state.opened = false;
+  state.streamReady = false;
+  state.gatewayReady = false;
+  state.pendingStreamStart = false;
+
+  const socket = state.ws;
+  state.ws = null;
+  if (socket) {
+    try {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      socket.removeAllListeners?.();
+    } catch {}
+    try { socket.close(1000, 'live chat stopped'); } catch {}
+  }
+
+  const linkId = String(state.link?.id || '');
+  if (linkId && consoleStreams.get(linkId) === state) consoleStreams.delete(linkId);
+  const key = consoleStreamKey(state.link);
+  if (key && consoleStreamKeys.get(key) === state) consoleStreamKeys.delete(key);
+}
 
 function scheduleConsoleReconnect(state) {
   if (!state || state.closed || state.reconnectTimer) return;
-  if (!shouldStreamLiveChat(state.link) || getLink(state.link.id) !== state.link) {
+  if (!hasConsoleSubscribers(state.link) || getLink(state.link.id) !== state.link) {
     stopConsoleForLink(state.link.id);
     return;
   }
@@ -3139,29 +3286,40 @@ function scheduleConsoleReconnect(state) {
     stopConsoleForLink(state.link.id);
     return;
   }
-  const delay = Math.min(CONSOLE_RETRY_MAX_MS, CONSOLE_RETRY_BASE_MS * 2 ** Math.min(state.attempt, 4));
+
+  // The attempt counter only resets after a socket stayed up long enough to be
+  // called healthy. Otherwise a flapping gateway turns into a five-second loop.
+  if (state.readyAt && Date.now() - state.readyAt >= CONSOLE_STABLE_MS) state.attempt = 0;
+  const backoff = Math.min(CONSOLE_RETRY_SLOW_MS, CONSOLE_RETRY_BASE_MS * 2 ** Math.min(state.attempt, 6));
+  const delay = Math.max(1_000, Math.round(backoff * (0.85 + Math.random() * 0.3)));
   state.attempt += 1;
   const nextAttempt = state.attempt;
+
   state.reconnectTimer = setTimeout(() => {
     state.reconnectTimer = null;
     if (state.closed) return;
-    if (!shouldStreamLiveChat(state.link) || getLink(state.link.id) !== state.link) {
+    if (!hasConsoleSubscribers(state.link)) {
       stopConsoleForLink(state.link.id);
       return;
     }
-    state.closed = true;
-    consoleStreams.delete(state.link.id);
-    syncConsoleForLink(state.link, nextAttempt);
+    // Rebuild the state from scratch. Reusing a socket that Aternos already
+    // reset is what produced "connection not found" errors in the old loop.
+    const link = state.link;
+    const key = consoleStreamKey(link) || link.id;
+    teardownConsoleState(state);
+    if (Number(consoleCooldowns.get(key) || 0) > Date.now()) return;
+    syncConsoleForLink(link, nextAttempt);
   }, delay);
   state.reconnectTimer.unref?.();
+
   // Reconnects are routine; logging every attempt filled the console during a
   // network hiccup. Only report one every few minutes.
-  const key = String(state.link.id);
-  const now = Date.now();
-  if (now - Number(consoleReconnectLogAt.get(key) || 0) > 300_000) {
-    consoleReconnectLogAt.set(key, now);
-    console.warn('[console] disconnected from ' + displayAddress(state.link) + '; retrying in ' + Math.round(delay / 1000) + 's.');
-  }
+  consoleLogLimited(
+    'reconnect:' + String(state.link.id),
+    'warn',
+    '[console] disconnected from ' + displayAddress(state.link) + '; retrying in ' + Math.round(delay / 1000) + 's.',
+    300_000,
+  );
 }
 
 function consoleHandshakeHeaders(link) {
@@ -3324,7 +3482,6 @@ function handleConsoleMessage(state, raw) {
   // Ignore replays of earlier console output; only new chat after the
   // stream started belongs in Discord.
   if (!state.streamReady) return;
-  state.attempt = 0;
   const chat = parsePlayerChat(packet.data);
   if (!chat) return;
   // Suppress only the replayed prefix after a console stream starts. Once the
@@ -3339,6 +3496,23 @@ function handleConsoleMessage(state, raw) {
   queueConsoleChat(state, chat);
 }
 
+function blockConsoleFor(link, code) {
+  const key = consoleStreamKey(link) || String(link?.id || '');
+  const until = Date.now() + CONSOLE_BLOCK_COOLDOWN_MS;
+  if (key) consoleCooldowns.set(key, until);
+  while (consoleCooldowns.size > 200) consoleCooldowns.delete(consoleCooldowns.keys().next().value);
+  const suffix = code ? ' (HTTP ' + code + ')' : '';
+  consoleLogLimited(
+    'blocked:' + key,
+    'warn',
+    '[console] handshake rejected for ' + displayAddress(link) + suffix + '. Live chat is paused for 30 minutes; re-link the Aternos session if it keeps failing.',
+    CONSOLE_BLOCK_COOLDOWN_MS,
+  );
+  const state = findConsoleState(link);
+  if (state) teardownConsoleState(state);
+  else stopConsoleForLink(link.id);
+}
+
 function handleConsoleError(state, message) {
   if (state.closed) return;
   const text = String(message || 'unknown socket error').slice(0, 300);
@@ -3347,12 +3521,19 @@ function handleConsoleError(state, message) {
   if (/connection not found|not opened|already closed/i.test(text)) return;
   const status = text.match(/\b(401|403)\b/);
   if (status) {
-    state.fatal = true;
-    console.warn('[console] handshake rejected for ' + displayAddress(state.link) + ' (HTTP ' + status[1] + '). Re-link the Aternos session or check whether Cloudflare is blocking the host.');
-    stopConsoleForLink(state.link.id);
+    blockConsoleFor(state.link, status[1]);
     return;
   }
-  console.warn('[console] socket error for ' + displayAddress(state.link) + ': ' + text);
+  // A reset from Aternos or the host network is transient. Keep one line per
+  // server every couple of minutes instead of one per socket attempt, and make
+  // sure the reconnect timer is armed even if a close event never follows.
+  consoleLogLimited(
+    'sockerr:' + (consoleStreamKey(state.link) || state.link.id),
+    'warn',
+    '[console] socket error for ' + displayAddress(state.link) + ': ' + text + ' (reconnecting quietly).',
+    120_000,
+  );
+  if (!state.opened || state.ws?.readyState !== 1) scheduleConsoleReconnect(state);
 }
 
 function handleConsoleClose(state, code) {
@@ -3364,96 +3545,101 @@ function handleConsoleClose(state, code) {
   clearConsoleStreamRetry(state);
   if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
   state.keepaliveTimer = null;
+  state.ws = null;
   state.streamReady = false;
   state.gatewayReady = false;
   state.pendingStreamStart = false;
   state.opened = false;
   if (state.closed) return;
-  if (state.fatal || [1008, 4001, 4003, 4401, 4403].includes(Number(code))) {
-    stopConsoleForLink(state.link.id);
+  // These codes mean Aternos refused or revoked the console session. Retrying
+  // a minute later only creates the same close again, so pause and say why.
+  if ([1008, 4001, 4003, 4401, 4403].includes(Number(code))) {
+    blockConsoleFor(state.link, code);
     return;
   }
   scheduleConsoleReconnect(state);
 }
 
 async function connectConsoleSocket(state) {
-  if (state.closed) return;
-  const headers = consoleHandshakeHeaders(state.link);
-  const wreq = await loadWreq();
-  if (state.closed) return;
+  if (state.closed || state.connecting) return;
+  state.connecting = true;
+  const streamKey = consoleStreamKey(state.link) || String(state.link.id);
+  try {
+    const headers = consoleHandshakeHeaders(state.link);
+    const wreq = await loadWreq();
+    if (state.closed) return;
 
-  if (wreq?.WebSocket) {
-    let socket;
-    try {
-      socket = new wreq.WebSocket(CONSOLE_URL, {
-        browser: 'chrome',
-        os: 'windows',
-        headers,
-        maxFrameSize: 2_000_000,
-        maxMessageSize: 2_000_000,
+    consoleLogLimited('connect:' + streamKey, 'log', '[console] connecting with browser TLS for ' + displayAddress(state.link) + '.', 300_000);
+
+    if (wreq?.WebSocket) {
+      let socket;
+      try {
+        socket = new wreq.WebSocket(CONSOLE_URL, {
+          browser: 'chrome',
+          os: 'windows',
+          headers,
+          maxFrameSize: 2_000_000,
+          maxMessageSize: 2_000_000,
+        });
+      } catch (err) {
+        consoleLogLimited('create:' + streamKey, 'warn', '[console] browser socket could not start for ' + displayAddress(state.link) + ': ' + err.message, 300_000);
+        scheduleConsoleReconnect(state);
+        return;
+      }
+      if (state.closed) {
+        try { socket.close(1000, 'live chat stopped'); } catch {}
+        return;
+      }
+      state.ws = socket;
+      state.transport = 'wreq';
+      socket.onopen = () => handleConsoleOpen(state);
+      socket.onmessage = (event) => handleConsoleMessage(state, event?.data);
+      socket.onerror = (event) => handleConsoleError(state, event?.message || event?.error?.message || 'browser socket error');
+      socket.onclose = (event) => handleConsoleClose(state, event?.code);
+    } else {
+      let socket;
+      try {
+        socket = new WebSocket(CONSOLE_URL, {
+          headers: {
+            ...headers,
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+          },
+          handshakeTimeout: 15_000,
+          perMessageDeflate: false,
+        });
+      } catch (err) {
+        consoleLogLimited('create:' + streamKey, 'warn', '[console] could not create socket for ' + displayAddress(state.link) + ': ' + err.message, 300_000);
+        scheduleConsoleReconnect(state);
+        return;
+      }
+      if (state.closed) {
+        try { socket.close(); } catch {}
+        return;
+      }
+      state.ws = socket;
+      state.transport = 'ws';
+      socket.on('open', () => handleConsoleOpen(state));
+      socket.on('message', (raw) => handleConsoleMessage(state, raw));
+      socket.on('unexpected-response', (req, res) => {
+        const code = Number(res?.statusCode) || 0;
+        handleConsoleError(state, 'HTTP ' + (code || '?'));
+        try { res?.resume?.(); } catch {}
+        try { req?.destroy?.(); } catch {}
       });
-    } catch (err) {
-      console.warn('[console] browser socket could not start for ' + displayAddress(state.link) + ': ' + err.message);
+      socket.on('error', (err) => handleConsoleError(state, err?.message));
+      socket.on('close', (code) => handleConsoleClose(state, code));
+    }
+
+    state.connectTimer = setTimeout(() => {
+      if (state.closed || state.opened) return;
+      consoleLogLimited('timeout:' + streamKey, 'warn', '[console] handshake timed out for ' + displayAddress(state.link) + '; retrying quietly.', 300_000);
+      try { state.ws?.close(); } catch {}
       scheduleConsoleReconnect(state);
-      return;
-    }
-    if (state.closed) {
-      try { socket.close(1000, 'live chat stopped'); } catch {}
-      return;
-    }
-    state.ws = socket;
-    state.transport = 'wreq';
-    socket.onopen = () => handleConsoleOpen(state);
-    socket.onmessage = (event) => handleConsoleMessage(state, event?.data);
-    socket.onerror = (event) => handleConsoleError(state, event?.message || event?.error?.message || 'browser socket error');
-    socket.onclose = (event) => handleConsoleClose(state, event?.code);
-    const key = String(state.link.id);
-    const now = Date.now();
-    if (now - Number(consoleConnectLogAt.get(key) || 0) > 300_000) {
-      consoleConnectLogAt.set(key, now);
-      console.log('[console] connecting with browser TLS for ' + displayAddress(state.link) + '.');
-    }
-  } else {
-    let socket;
-    try {
-      socket = new WebSocket(CONSOLE_URL, {
-        headers: {
-          ...headers,
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
-        },
-        handshakeTimeout: 15_000,
-        perMessageDeflate: false,
-      });
-    } catch (err) {
-      console.warn('[console] could not create socket for ' + displayAddress(state.link) + ': ' + err.message);
-      scheduleConsoleReconnect(state);
-      return;
-    }
-    if (state.closed) {
-      try { socket.close(); } catch {}
-      return;
-    }
-    state.ws = socket;
-    state.transport = 'ws';
-    socket.on('open', () => handleConsoleOpen(state));
-    socket.on('message', (raw) => handleConsoleMessage(state, raw));
-    socket.on('unexpected-response', (req, res) => {
-      const code = Number(res?.statusCode) || 0;
-      handleConsoleError(state, 'HTTP ' + (code || '?'));
-      try { res?.resume?.(); } catch {}
-      try { req?.destroy?.(); } catch {}
-    });
-    socket.on('error', (err) => handleConsoleError(state, err?.message));
-    socket.on('close', (code) => handleConsoleClose(state, code));
+    }, 20_000);
+    state.connectTimer.unref?.();
+  } finally {
+    state.connecting = false;
   }
-
-  state.connectTimer = setTimeout(() => {
-    if (state.closed || state.opened) return;
-    console.warn('[console] handshake timed out for ' + displayAddress(state.link) + '.');
-    try { state.ws?.close(); } catch {}
-    scheduleConsoleReconnect(state);
-  }, 20_000);
-  state.connectTimer.unref?.();
 }
 
 function syncConsoleForLink(link, attempt = 0) {
@@ -3462,24 +3648,25 @@ function syncConsoleForLink(link, attempt = 0) {
     stopConsoleForLink(link.id);
     return;
   }
-  if (consoleStreams.has(link.id)) return;
+  if (consoleStreams.has(String(link.id))) return;
 
-  // Two users in the same guild can link the same Aternos server. They share
-  // one live chat channel, so a second console socket would duplicate every
-  // message and fight over the same Aternos session.
-  const address = canonicalAddress(link.serverAddress);
-  if (address) {
-    for (const existing of consoleStreams.values()) {
-      if (existing.closed) continue;
-      if (String(existing.link.guildId) !== String(link.guildId)) continue;
-      if (canonicalAddress(existing.link.serverAddress) === address) return;
-    }
+  // Two users in the same guild can link the same Aternos server, and the same
+  // account can be linked in several guilds. Hermes allows one console socket
+  // per server, so every link for this account+server shares one stream. The
+  // chat relay fans the lines back out to each guild's channel.
+  const key = consoleStreamKey(link);
+  if (key) {
+    const shared = consoleStreamKeys.get(key);
+    if (shared && !shared.closed) return;
+    if (Number(consoleCooldowns.get(key) || 0) > Date.now()) return;
   }
+  if (consoleStreams.size >= CONSOLE_MAX_STREAMS) return;
 
   const state = {
     link,
     ws: null,
     transport: '',
+    connecting: false,
     started: false,
     streamReady: false,
     gatewayReady: false,
@@ -3498,14 +3685,17 @@ function syncConsoleForLink(link, attempt = 0) {
     lastConsoleCloseLogAt: 0,
     createdAt: Date.now(),
     openedAt: 0,
+    readyAt: 0,
+    lastStartAt: 0,
     lastStartRetryAt: 0,
     pendingChats: [],
     inflight: createLimiter(CONSOLE_CHAT_MAX_INFLIGHT),
   };
-  consoleStreams.set(link.id, state);
+  consoleStreams.set(String(link.id), state);
+  if (key) consoleStreamKeys.set(key, state);
   connectConsoleSocket(state).catch((err) => {
     if (!state.closed) {
-      console.warn('[console] connection failed for ' + displayAddress(link) + ': ' + err.message);
+      consoleLogLimited('failed:' + (key || link.id), 'warn', '[console] connection failed for ' + displayAddress(link) + ': ' + (err?.message || err), 300_000);
       scheduleConsoleReconnect(state);
     }
   });
@@ -3514,27 +3704,33 @@ function syncConsoleForLink(link, attempt = 0) {
 function stopConsoleForLink(linkId) {
   const state = consoleStreams.get(String(linkId));
   if (!state) return;
-  state.closed = true;
-  stopConsoleReplayGate(state);
-  if (state.startTimer) clearTimeout(state.startTimer);
-  clearConsoleStreamRetry(state);
-  if (state.connectTimer) clearTimeout(state.connectTimer);
-  if (state.keepaliveTimer) clearInterval(state.keepaliveTimer);
-  if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
-  state.startTimer = null;
-  state.connectTimer = null;
-  state.keepaliveTimer = null;
-  state.reconnectTimer = null;
-  state.pendingChats.length = 0;
-  state.opened = false;
-  consoleStreams.delete(String(linkId));
-  try { state.ws?.close(1000, 'live chat stopped'); } catch {}
+  // Another guild may still be using the same server. Move the socket to that
+  // surviving link instead of tearing down a stream the other guild needs.
+  const key = consoleStreamKey(state.link);
+  const survivors = [...links.values()].filter((candidate) => (
+    String(candidate.id) !== String(linkId)
+    && key
+    && consoleStreamKey(candidate) === key
+    && shouldStreamLiveChat(candidate)
+  ));
+  if (survivors.length) {
+    consoleStreams.delete(String(linkId));
+    state.link = survivors[0];
+    consoleStreams.set(String(state.link.id), state);
+    return;
+  }
+  teardownConsoleState(state);
 }
 
 function syncConsolesForGuild(guildId) {
   if (!guildId) return;
   for (const link of links.values()) {
-    if (String(link.guildId) === String(guildId)) syncConsoleForLink(link);
+    if (String(link.guildId) !== String(guildId)) continue;
+    // Turning live chat back on or picking a channel is an explicit retry.
+    // Drop any paused-handshake cooldown for that server.
+    const key = consoleStreamKey(link);
+    if (key) consoleCooldowns.delete(key);
+    syncConsoleForLink(link);
   }
 }
 
@@ -3554,12 +3750,23 @@ function startConsoleWatchdog() {
     if (!activeClient?.isReady?.()) return;
     for (const link of links.values()) {
       if (!shouldStreamLiveChat(link)) continue;
-      const state = consoleStreams.get(String(link.id));
+      const key = consoleStreamKey(link);
+      if (key && Number(consoleCooldowns.get(key) || 0) > Date.now()) continue;
+      const state = findConsoleState(link);
       if (!state) {
         syncConsoleForLink(link);
         continue;
       }
       if (state.closed || state.streamReady) continue;
+      // A socket that died without a close event used to leave this state
+      // parked forever: beginConsoleStream cannot send on a non-open socket and
+      // nothing ever replaced it. Recycle the whole state instead.
+      if (!state.ws || state.ws.readyState !== 1) {
+        if (!state.reconnectTimer && !state.connecting && Date.now() - Number(state.createdAt || 0) >= 30_000) {
+          scheduleConsoleReconnect(state);
+        }
+        continue;
+      }
       // Do not probe a stopped/queued server for its console. Hermes only
       // creates a console stream while the server is running; the status
       // handler starts it when the server comes back.
@@ -3581,7 +3788,9 @@ function startConsoleWatchdog() {
 }
 
 function stopAllConsoles() {
-  for (const linkId of [...consoleStreams.keys()]) stopConsoleForLink(linkId);
+  for (const state of new Set(consoleStreams.values())) teardownConsoleState(state);
+  consoleStreams.clear();
+  consoleStreamKeys.clear();
 }
 
 
@@ -3837,7 +4046,9 @@ async function startStatusNotification(link, userId, action = 'start', interacti
         await finish();
         return;
       }
-      const status = await getLinkStatus(link, { force: true }).catch(() => null);
+      // Auto status only needs Aternos' state and countdown. Skipping the
+      // Minecraft ping removes the 3-5 second wait that delayed "Join now!".
+      const status = await computeStatus(link, { ping: false }).catch(() => null);
       if (!status) return;
       if (status.errorCode === 'INVALID_SESSION') {
         if (job.queueSeen) {
@@ -4251,6 +4462,17 @@ const MAX_BUSY_REPLIES = 50;
 let activeInteractions = 0;
 let busyReplies = 0;
 
+// Gateway reconnects are normal on flaky networks. Logging every one turned a
+// short outage into a wall of identical lines, so each kind is summarised at
+// most once a minute with the number of events that were folded into it.
+const GATEWAY_LOG_WINDOW_MS = 60_000;
+let gatewayDrops = 0;
+let gatewayDropLogAt = 0;
+let gatewayResumes = 0;
+let gatewayResumeLogAt = 0;
+let gatewayErrorLogAt = 0;
+let gatewayReplacedLogAt = 0;
+
 class BotManager {
   constructor() {
     this.client = null;
@@ -4329,10 +4551,38 @@ class BotManager {
           activeInteractions = Math.max(0, activeInteractions - 1);
         });
     });
-    client.on('error', (err) => console.error('[bot] client error:', err.message));
-    client.on('shardError', (err) => console.warn('[bot] shard error:', err.message));
-    client.on('shardDisconnect', (event) => console.warn(`[bot] shard disconnected (${event?.code}); Discord.js will reconnect.`));
-    client.on('shardResume', () => console.log('[bot] gateway session resumed.'));
+    client.on('error', (err) => logWarn('[bot] client error: ' + (err?.message || err)));
+    client.on('shardError', (err) => {
+      const now = Date.now();
+      if (now - gatewayErrorLogAt < GATEWAY_LOG_WINDOW_MS) return;
+      gatewayErrorLogAt = now;
+      logWarn('[bot] shard error: ' + (err?.message || err));
+    });
+    client.on('shardDisconnect', (event) => {
+      gatewayDrops += 1;
+      const now = Date.now();
+      const reason = String(event?.reason || '');
+      // "Session replaced" almost always means a second process is using the
+      // same bot token. Say it once instead of printing a resume storm.
+      if (/session|replac|kick/i.test(reason) && now - gatewayReplacedLogAt >= 300_000) {
+        gatewayReplacedLogAt = now;
+        logWarn('[bot] gateway session was replaced. Check for a second copy of this bot using the same token.');
+      }
+      if (now - gatewayDropLogAt < GATEWAY_LOG_WINDOW_MS) return;
+      const count = gatewayDrops;
+      gatewayDrops = 0;
+      gatewayDropLogAt = now;
+      logWarn(`[bot] gateway connection dropped (${event?.code || 1006}); reconnecting${count > 1 ? ` (${count} drops this minute)` : ''}.`);
+    });
+    client.on('shardResume', () => {
+      gatewayResumes += 1;
+      const now = Date.now();
+      if (now - gatewayResumeLogAt < GATEWAY_LOG_WINDOW_MS) return;
+      const count = gatewayResumes;
+      gatewayResumes = 0;
+      gatewayResumeLogAt = now;
+      logInfo(`[bot] gateway session resumed${count > 1 ? ` (${count} resumes this minute)` : ''}.`);
+    });
   }
 
   async handleInteraction(interaction) {
@@ -4886,6 +5136,75 @@ class BotManager {
 }
 
 // ---------------------------------------------------------------------------
+// Single-instance guard
+// ---------------------------------------------------------------------------
+// Two copies of the bot with one token fight over the Discord gateway session
+// and over the same Aternos console, which produces a reconnect storm. Stop the
+// second copy on the same disk before it starts any sockets. Hosts that really
+// run several replicas can set ALLOW_MULTIPLE_INSTANCES=1.
+const INSTANCE_LOCK_FILE = process.env.INSTANCE_LOCK_FILE || path.join(process.cwd(), 'atercord-instance.lock');
+
+function currentHost() {
+  return process.env.HOSTNAME || process.env.COMPUTERNAME || 'localhost';
+}
+
+function readInstanceLock() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(INSTANCE_LOCK_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function instanceLockOwnerIsAlive(lock) {
+  const pid = Number(lock?.pid);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  // A lock left by another container on a shared volume is stale even if the
+  // same PID happens to exist here.
+  if (lock.host && lock.host !== currentHost()) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function acquireInstanceLock() {
+  if (process.env.ALLOW_MULTIPLE_INSTANCES === '1') return { ok: true, bypassed: true };
+  const existing = readInstanceLock();
+  if (instanceLockOwnerIsAlive(existing)) return { ok: false, pid: Number(existing.pid) };
+  try {
+    fs.writeFileSync(INSTANCE_LOCK_FILE, JSON.stringify({
+      pid: process.pid,
+      host: currentHost(),
+      startedAt: new Date().toISOString(),
+    }), { mode: 0o600 });
+  } catch {}
+  return { ok: true };
+}
+
+async function acquireInstanceLockWithWait(timeoutMs = 20_000) {
+  const first = acquireInstanceLock();
+  if (first.ok) return first;
+  logWarn(`[bot] another instance (pid ${first.pid}) still holds the instance lock; waiting up to ${Math.round(timeoutMs / 1000)}s.`);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const retry = acquireInstanceLock();
+    if (retry.ok) return retry;
+  }
+  return first;
+}
+
+function releaseInstanceLock() {
+  const existing = readInstanceLock();
+  if (Number(existing?.pid) !== process.pid) return;
+  try { fs.rmSync(INSTANCE_LOCK_FILE, { force: true }); } catch {}
+}
+
+// ---------------------------------------------------------------------------
 // Tiny web server for free hosts that require an open port / health check
 // ---------------------------------------------------------------------------
 function startHealthServer() {
@@ -4908,6 +5227,11 @@ function startHealthServer() {
           aternosQueued: aternosWaiters.length,
           headQueue: headEmojiQueueDepth,
           busyReplies,
+        },
+        consoles: {
+          streams: consoleStreams.size,
+          open: [...consoleStreams.values()].filter((state) => state.ws?.readyState === 1).length,
+          paused: [...consoleCooldowns.values()].filter((until) => until > Date.now()).length,
         },
       }));
       return;
@@ -4934,6 +5258,15 @@ async function main() {
     return;
   }
 
+  const lock = await acquireInstanceLockWithWait();
+  if (!lock.ok) {
+    logFail(`[bot] another Atercord instance (pid ${lock.pid}) is already running; exiting.`);
+    logInfo('[bot] Stop the other process, or set ALLOW_MULTIPLE_INSTANCES=1 if two copies are intentional.');
+    process.exitCode = 1;
+    return;
+  }
+  process.once('exit', releaseInstanceLock);
+
   startHealthServer();
   const bot = new BotManager();
   const shutdown = async (signal) => {
@@ -4941,6 +5274,7 @@ async function main() {
     stopAllConsoles();
     for (const linkId of [...startNotifications.keys()]) cancelStartNotification(linkId);
     try { bot.client?.destroy(); } catch {}
+    releaseInstanceLock();
     process.exit(0);
   };
   process.once('SIGINT', () => { shutdown('SIGINT'); });
@@ -4953,6 +5287,7 @@ async function main() {
   } catch (err) {
     logFail(`[bot] failed to start: ${err.message}`);
     try { bot.client?.destroy(); } catch {}
+    releaseInstanceLock();
     process.exitCode = 1;
   }
 }

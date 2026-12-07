@@ -12,4 +12,5 @@ atercord-links.json
 atercord-links.json.*.tmp
 atercord-chat-history.json
 atercord-chat-history.json.*.tmp
+atercord-instance.lock
 data/

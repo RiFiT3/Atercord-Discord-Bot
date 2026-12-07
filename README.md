@@ -184,6 +184,8 @@ Optional: `BOT_TOKEN`, `DISCORD_TOKEN`, `DISCORD_BOT_TOKEN`, `SERVER_PORT`, `POR
 
 Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIMEOUT_MS`, and `MAX_ACTIVE_INTERACTIONS`.
 
+Console limits: `CONSOLE_MAX_STREAMS` caps simultaneous Aternos console sockets (default 50). `INSTANCE_LOCK_FILE` moves the single-instance lock (default `atercord-instance.lock` in the working directory). `ALLOW_MULTIPLE_INSTANCES=1` disables the lock for hosts that intentionally run several replicas with separate gateways.
+
 ## If something breaks
 
 - **Bot exits on startup:** token missing or invalid.
@@ -192,7 +194,8 @@ Traffic limits: `ATERNOS_CONCURRENCY`, `ATERNOS_QUEUE_LIMIT`, `ATERNOS_QUEUE_TIM
 - **Status unknown:** that doesn't mean offline. Both checks failed; try again.
 - **Bedrock player list empty:** normal. Bedrock doesn't return names.
 - **Stop or restart rejected:** wait until `/status` says online and try again.
-- **Live chat is empty:** open `/settings`, choose a live chats channel, and make sure the Aternos session is still valid. The console log should say `connecting with browser TLS`. A `handshake rejected` error means the session expired or the host is blocked; run `/configure` again with a fresh session.
+- **Live chat is empty:** open `/settings`, choose a live chats channel, and make sure the Aternos session is still valid. The console log should say `connecting with browser TLS`. A `handshake rejected` error means the session expired or the host is blocked; live chat pauses for 30 minutes and re-linking clears the pause. Run `/configure` again with a fresh session.
+- **Repeated `gateway session resumed` or `socket error` lines:** usually a second copy of the bot using the same token, or a host that restarts overlapping containers. Run one copy per token. On a shared disk the bot now stops a second copy with `another Atercord instance ... is already running`; set `ALLOW_MULTIPLE_INSTANCES=1` only when the copies are intentional. Reconnects back off and only log one line per minute.
 
 ## Security
 

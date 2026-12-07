@@ -2692,7 +2692,7 @@ function settingsChannelPanel(guildId) {
       .setDescription(
         'Channel: ' + channel + '\n'
         + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
-        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. They are posted as clean colored chat messages with no embeds or player heads.',
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact embed with the player head; deaths use a red chat message.',
       )],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -3059,8 +3059,8 @@ function parsePlayerJoin(line) {
 }
 
 // Console lines also carry achievements and death messages. They are only
-// forwarded when their toggle is on. They use colored live-chat messages
-// instead of embeds, matching Minecraft's own green/purple/red chat text.
+// forwarded when their toggle is on. Achievements use a compact color-coded
+// embed; deaths use a colored live-chat message.
 const ADVANCEMENT_PATTERN = /([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+has\s+(made the advancement|completed the challenge|reached the goal)\s+\[([^\]\r\n]{1,120})\]/i;
 const DEATH_PATTERN = /^(?:was slain\b|was shot\b|was blown up\b|was killed\b|was fireballed\b|was pummeled\b|was impaled\b|was skewered\b|was struck by lightning\b|was struck down\b|was squashed\b|was pricked\b|was stung\b|was bitten\b|was doomed\b|was smashed\b|was poked\b|was obliterated\b|was frozen\b|was burnt\b|was burned\b|was roasted\b|was mauled\b|was torn apart\b|was crushed\b|was dissolved\b|was incinerated\b|was devoured\b|drowned\b|blew up\b|fell\b|hit the ground too hard\b|experienced kinetic energy\b|tried to swim in lava\b|discovered the floor was lava\b|burned to death\b|went up in flames\b|starved to death\b|suffocated in a wall\b|withered away\b|froze to death\b|died\b|didn't want to live\b|left the confines\b|went off with a bang\b)/i;
 
@@ -3240,35 +3240,46 @@ function consoleEventEnabled(settings, event) {
   return event.type === 'achievement' ? settings.chatAchievements : settings.chatDeaths;
 }
 
-function consoleEventMessage(event) {
-  let text;
-  let title = '';
-  let color;
-  if (event.type === 'achievement') {
-    const phrase = event.kind === 'challenge'
-      ? 'completed the challenge'
-      : event.kind === 'goal' ? 'reached the goal' : 'made the advancement';
-    // Minecraft leaves the sentence in the normal chat color and colors only
-    // the bracketed advancement name. Keep the name bold: green for
-    // advancements/goals and purple for challenges.
-    text = event.player + ' has ' + phrase + ' ';
-    title = '[' + event.title + ']';
-    color = event.kind === 'challenge' ? '1;35' : '1;32';
-  } else {
-    text = event.player + ' ' + event.detail;
-    color = '31';
-  }
-  // Discord only renders ANSI colors inside a code block. Keep the alert
-  // clean: one Minecraft-style line, with no separate head line.
-  const clean = (value) => String(value).replace(/\x60/g, "'").replace(/\r?\n/g, ' ');
-  const safeText = clean(text).slice(0, 1900);
-  const safeTitle = clean(title).slice(0, 1900);
+function achievementSentence(event) {
+  const phrase = event.kind === 'challenge'
+    ? 'completed the challenge'
+    : event.kind === 'goal' ? 'reached the goal' : 'made the advancement';
+  return event.player + ' has ' + phrase;
+}
+
+function achievementTitle(event) {
+  return '[' + event.title + ']';
+}
+
+function cleanAlertText(value) {
+  return String(value).replace(/\x60/g, "'").replace(/\r?\n/g, ' ').trim();
+}
+
+function headEmojiUrl(name, guildId = null) {
+  const token = headEmoji(name, guildId);
+  const match = /^<a?:[^:]+:(\d+)>$/.exec(token);
+  return match ? 'https://cdn.discordapp.com/emojis/' + match[1] + '.png' : '';
+}
+
+function consoleAchievementEmbed(event, headUrl = '') {
+  const sentence = cleanAlertText(achievementSentence(event)).slice(0, 240);
+  const title = cleanAlertText(achievementTitle(event)).slice(0, 120);
+  const ansiColor = event.kind === 'challenge' ? '1;35' : '1;32';
   const fence = String.fromCharCode(96, 96, 96);
-  const colored = safeText + (safeTitle ? '\u001b[' + color + 'm' + safeTitle + '\u001b[0m' : '');
-  const painted = title
-    ? colored
-    : '\u001b[' + color + 'm' + safeText + '\u001b[0m';
-  return fence + 'ansi\n' + painted + '\n' + fence;
+  const description = fence + 'ansi\n\u001b[0;37m' + sentence
+    + ' \u001b[' + ansiColor + 'm' + title + '\u001b[0m\n' + fence;
+  const author = { name: (sentence + ' ' + title).slice(0, 256) };
+  if (headUrl) author.iconURL = headUrl;
+  return new EmbedBuilder()
+    .setColor(event.kind === 'challenge' ? 0x9b59b6 : 0x57f287)
+    .setAuthor(author)
+    .setDescription(description);
+}
+
+function consoleEventMessage(event) {
+  const text = cleanAlertText(event.player + ' ' + event.detail).slice(0, 1900);
+  const fence = String.fromCharCode(96, 96, 96);
+  return fence + 'ansi\n\u001b[31m' + text + '\u001b[0m\n' + fence;
 }
 
 async function relayConsoleEventForLink(link, event) {
@@ -3280,8 +3291,24 @@ async function relayConsoleEventForLink(link, event) {
   if (!channel?.isTextBased?.()) return;
 
   if (getLink(link.id) !== link) return;
-  const latest = getGuildSettings(link.guildId);
+  let latest = getGuildSettings(link.guildId);
   if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id || !consoleEventEnabled(latest, event)) return;
+  if (event.type === 'achievement' && latest.playerHeads) {
+    await prepareConsoleChatHeads([{ player: event.player }], link.guildId).catch((err) => {
+      consoleLogLimited('eventheads:' + link.guildId, 'warn', '[console] could not prepare event head: ' + (err?.message || err), 300_000);
+    });
+    if (getLink(link.id) !== link) return;
+    latest = getGuildSettings(link.guildId);
+    if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id || !consoleEventEnabled(latest, event)) return;
+  }
+  if (event.type === 'achievement') {
+    const headUrl = latest.playerHeads ? headEmojiUrl(event.player, link.guildId) : '';
+    await channel.send({
+      embeds: [consoleAchievementEmbed(event, headUrl)],
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
   await channel.send({
     content: consoleEventMessage(event),
     allowedMentions: { parse: [] },

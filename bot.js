@@ -3269,7 +3269,7 @@ function consoleAchievementEmbed(event, head = '') {
   // name instead of running on under the sentence.
   const url = advancementWikiUrl(title);
   const safeTitle = title.replace(/\[/g, '(').replace(/\]/g, ')');
-  const linkedTitle = '[［[**' + safeTitle + '**](' + url + ') ]］]';
+  const linkedTitle = '［[**' + safeTitle + '**](' + url + ')]］';
   const description = (head ? head + ' ' : '') + '**' + sentence + '** ' + linkedTitle;
   return new EmbedBuilder()
     .setColor(event.kind === 'challenge' ? 0xAA00AA : 0x55FF55)

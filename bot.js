@@ -2692,7 +2692,7 @@ function settingsChannelPanel(guildId) {
       .setDescription(
         'Channel: ' + channel + '\n'
         + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
-        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Both use player heads when **Player heads** is on.',
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. They are posted as colored chat messages and use player heads when **Player heads** is on.',
       )],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -3059,8 +3059,8 @@ function parsePlayerJoin(line) {
 }
 
 // Console lines also carry achievements and death messages. They are only
-// forwarded when their toggle is on, and they go out as embeds so the colour
-// (green/purple for achievements, red for deaths) is visible.
+// forwarded when their toggle is on. They use colored live-chat messages
+// instead of embeds, matching Minecraft's own green/purple/red chat text.
 const ADVANCEMENT_PATTERN = /([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+has\s+(made the advancement|completed the challenge|reached the goal)\s+\[([^\]\r\n]{1,120})\]/i;
 const DEATH_PATTERN = /^(?:was slain\b|was shot\b|was blown up\b|was killed\b|was fireballed\b|was pummeled\b|was impaled\b|was skewered\b|was struck by lightning\b|was struck down\b|was squashed\b|was pricked\b|was stung\b|was bitten\b|was doomed\b|was smashed\b|was poked\b|was obliterated\b|was frozen\b|was burnt\b|was burned\b|was roasted\b|was mauled\b|was torn apart\b|was crushed\b|was dissolved\b|was incinerated\b|was devoured\b|drowned\b|blew up\b|fell\b|hit the ground too hard\b|experienced kinetic energy\b|tried to swim in lava\b|discovered the floor was lava\b|burned to death\b|went up in flames\b|starved to death\b|suffocated in a wall\b|withered away\b|froze to death\b|died\b|didn't want to live\b|left the confines\b|went off with a bang\b)/i;
 
@@ -3240,20 +3240,27 @@ function consoleEventEnabled(settings, event) {
   return event.type === 'achievement' ? settings.chatAchievements : settings.chatDeaths;
 }
 
-function consoleEventEmbed(event, showHeads, guildId) {
+function consoleEventMessage(event, showHeads, guildId) {
   const head = showHeads ? headEmoji(event.player, guildId) : '';
-  const prefix = head ? head + ' ' : '';
+  let text;
+  let color;
   if (event.type === 'achievement') {
     const phrase = event.kind === 'challenge'
       ? 'completed the challenge'
       : event.kind === 'goal' ? 'reached the goal' : 'made the advancement';
-    return new EmbedBuilder()
-      .setColor(event.kind === 'challenge' ? 0x9b59b6 : 0x57f287)
-      .setDescription((prefix + '**' + event.player + '** ' + phrase + '\n**' + event.title + '**').slice(0, 3900));
+    text = event.player + ' has ' + phrase + ' [' + event.title + ']';
+    // Minecraft uses green for advancements/goals and purple for challenges.
+    color = event.kind === 'challenge' ? '35' : '32';
+  } else {
+    text = event.player + ' ' + event.detail;
+    color = '31';
   }
-  return new EmbedBuilder()
-    .setColor(0xed4245)
-    .setDescription((prefix + '**' + event.player + '** ' + event.detail).slice(0, 3900));
+  // Discord only renders ANSI colors inside a code block. Keep the head
+  // outside it so the custom emoji still displays.
+  const safeText = String(text).replace(/\x60/g, "'").replace(/\r?\n/g, ' ').slice(0, 1900);
+  const fence = String.fromCharCode(96, 96, 96);
+  const block = fence + 'ansi\n\u001b[' + color + 'm' + safeText + '\u001b[0m\n' + fence;
+  return (head ? head + '\n' : '') + block;
 }
 
 async function relayConsoleEventForLink(link, event) {
@@ -3273,7 +3280,7 @@ async function relayConsoleEventForLink(link, event) {
   settings = getGuildSettings(link.guildId);
   if (!settings.liveChatChannelId || settings.liveChatChannelId !== channel.id || !consoleEventEnabled(settings, event)) return;
   await channel.send({
-    embeds: [consoleEventEmbed(event, settings.playerHeads, link.guildId)],
+    content: consoleEventMessage(event, settings.playerHeads, link.guildId),
     allowedMentions: { parse: [] },
   });
 }

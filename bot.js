@@ -1625,10 +1625,12 @@ const SETTINGS_FILE = process.env.SETTINGS_FILE || path.join(process.cwd(), 'ate
 const DEFAULT_GUILD_SETTINGS = Object.freeze({
   liveChatChannelId: '',
   playerHeads: true,
-  // Achievements and deaths are posted next to normal chat. Both are on by
-  // default and can be switched off from the live chat settings panel.
+  // Achievements, deaths, and join/leave alerts are posted next to normal
+  // chat. All are on by default and can be switched off from the live chat
+  // settings panel.
   chatAchievements: true,
   chatDeaths: true,
+  chatJoins: true,
   autoStatus: false,
   // Clicking "Confirm Now" is the step that actually keeps an Aternos queue
   // reservation alive. Default it on for /start and /restart, but let server
@@ -1644,6 +1646,7 @@ function normalizeGuildSettings(raw = {}) {
     playerHeads: raw.playerHeads !== false,
     chatAchievements: raw.chatAchievements !== false,
     chatDeaths: raw.chatDeaths !== false,
+    chatJoins: raw.chatJoins !== false,
     autoStatus: raw.autoStatus === true,
     autoConfirm: raw.autoConfirm !== false,
   };
@@ -2603,6 +2606,7 @@ function settingsEmbed(guildId) {
   const heads = settings.playerHeads ? 'On' : 'Off';
   const achievements = settings.chatAchievements ? 'On' : 'Off';
   const deaths = settings.chatDeaths ? 'On' : 'Off';
+  const joins = settings.chatJoins ? 'On' : 'Off';
   const auto = settings.autoStatus ? 'On' : 'Off';
   const confirm = settings.autoConfirm ? 'On' : 'Off';
   return new EmbedBuilder()
@@ -2610,7 +2614,7 @@ function settingsEmbed(guildId) {
     .setTitle(botName + ' Settings')
     .setDescription('Configure how ' + botName + ' posts in **' + interactionGuildName(guildId) + '**.')
     .addFields(
-      { name: '💬 Live chats', value: channel + '\nPlayer chat, achievements (' + achievements + '), and deaths (' + deaths + ') from the Aternos console.', inline: false },
+      { name: '💬 Live chats', value: channel + '\nPlayer chat, achievements (' + achievements + '), deaths (' + deaths + '), and joins/leaves (' + joins + ') from the Aternos console.', inline: false },
       { name: '🧑 Player heads', value: heads + '\nTurns the chat head icon on or off next to player names.', inline: false },
       { name: '🔔 Auto status', value: auto + '\nNotifies the user who runs `/start` or `/restart` when the server comes online.', inline: false },
       { name: '✅ Queue confirm', value: confirm + '\nAccepts the Aternos **Confirm Now** prompt automatically so the queue reservation does not expire.', inline: false },
@@ -2671,6 +2675,11 @@ function settingsChannelPanel(guildId) {
       .setLabel('Deaths')
       .setEmoji('💀')
       .setStyle(settings.chatDeaths ? ButtonStyle.Success : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('settings:joins')
+      .setLabel('Joins/Leaves')
+      .setEmoji('🟡')
+      .setStyle(settings.chatJoins ? ButtonStyle.Success : ButtonStyle.Secondary),
   );
   const actions = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -2692,7 +2701,7 @@ function settingsChannelPanel(guildId) {
       .setDescription(
         'Channel: ' + channel + '\n'
         + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
-        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact green/purple embed and deaths use a red embed. Both show the square player head when **Player heads** is on.',
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Joins/leaves are **' + (settings.chatJoins ? 'on' : 'off') + '**. Achievements use a compact green/purple embed, deaths use a red embed, and joins/leaves use a yellow embed. All show the square player head when **Player heads** is on.',
       )],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -3058,10 +3067,11 @@ function parsePlayerJoin(line) {
   return match ? cleanPlayerName(match[1]) : '';
 }
 
-// Console lines also carry achievements and death messages. They are only
-// forwarded when their toggle is on. Achievements use a compact color-coded
-// embed; deaths use a colored live-chat message.
+// Console lines also carry achievements, deaths, and join/leave messages.
+// Each kind has its own toggle. Achievements use a compact color-coded embed,
+// deaths use a red embed, and joins/leaves use a yellow embed.
 const ADVANCEMENT_PATTERN = /([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+has\s+(made the advancement|completed the challenge|reached the goal)\s+\[([^\]\r\n]{1,120})\]/i;
+const JOIN_LEAVE_PATTERN = /^([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+(joined the game|left the game|logged in with entity id|logged out with entity id)\b/i;
 const DEATH_PATTERN = /^(?:was slain\b|was shot\b|was blown up\b|was killed\b|was fireballed\b|was pummeled\b|was impaled\b|was skewered\b|was struck by lightning\b|was struck down\b|was squashed\b|was pricked\b|was stung\b|was bitten\b|was doomed\b|was smashed\b|was poked\b|was obliterated\b|was frozen\b|was burnt\b|was burned\b|was roasted\b|was mauled\b|was torn apart\b|was crushed\b|was dissolved\b|was incinerated\b|was devoured\b|drowned\b|blew up\b|fell\b|hit the ground too hard\b|experienced kinetic energy\b|tried to swim in lava\b|discovered the floor was lava\b|burned to death\b|went up in flames\b|starved to death\b|suffocated in a wall\b|withered away\b|froze to death\b|died\b|didn't want to live\b|left the confines\b|went off with a bang\b)/i;
 
 function consoleLineText(line) {
@@ -3089,12 +3099,22 @@ function parseConsoleEvent(line) {
   }
 
   // Strip log prefixes like "[12:34:56] [Server thread/INFO]:" and the
-  // Bedrock "System chat:" tag before checking the death message. The name has
-  // to be the first real word on the line.
+  // Bedrock "System chat:" tag before checking the message. The player name
+  // has to be the first real word on the line.
   const body = text
     .replace(/^(?:\[[^\]]{1,80}\]\s*)+:?\s*/, '')
     .replace(/^System chat:\s+/i, '')
     .replace(/^System:\s+/i, '');
+
+  const activity = body.match(JOIN_LEAVE_PATTERN);
+  if (activity) {
+    const phrase = activity[2].toLowerCase();
+    const direction = phrase.includes('joined') || phrase.includes('logged in') ? 'join' : 'leave';
+    const player = cleanPlayerName(activity[1]);
+    if (!player || /^(server|console)$/i.test(player)) return null;
+    return { type: 'activity', direction, player };
+  }
+
   const death = body.match(/^([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+(.+)$/);
   if (!death) return null;
   const player = cleanPlayerName(death[1]);
@@ -3241,7 +3261,10 @@ async function relayConsoleChats(link, chats) {
 }
 
 function consoleEventEnabled(settings, event) {
-  return event.type === 'achievement' ? settings.chatAchievements : settings.chatDeaths;
+  if (event.type === 'achievement') return settings.chatAchievements;
+  if (event.type === 'death') return settings.chatDeaths;
+  if (event.type === 'activity') return settings.chatJoins;
+  return false;
 }
 
 function achievementSentence(event) {
@@ -3288,6 +3311,14 @@ function consoleDeathEmbed(event, head = '') {
     .setDescription(description.slice(0, 3900));
 }
 
+function consoleActivityEmbed(event, head = '') {
+  const phrase = event.direction === 'join' ? 'joined the game' : 'left the game';
+  const description = (head ? head + ' ' : '') + '**' + cleanAlertText(event.player) + '** ' + phrase;
+  return new EmbedBuilder()
+    .setColor(0xf5b800)
+    .setDescription(description.slice(0, 3900));
+}
+
 async function relayConsoleEventForLink(link, event) {
   if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
   const settings = getGuildSettings(link.guildId);
@@ -3310,7 +3341,9 @@ async function relayConsoleEventForLink(link, event) {
   const head = latest.playerHeads ? headEmoji(event.player, link.guildId) : '';
   const embed = event.type === 'achievement'
     ? consoleAchievementEmbed(event, head)
-    : consoleDeathEmbed(event, head);
+    : event.type === 'death'
+      ? consoleDeathEmbed(event, head)
+      : consoleActivityEmbed(event, head);
   await channel.send({
     embeds: [embed],
     allowedMentions: { parse: [] },
@@ -5010,6 +5043,11 @@ class BotManager {
     if (id === 'settings:deaths') {
       const current = getGuildSettings(interaction.guildId);
       updateGuildSettings(interaction.guildId, { chatDeaths: !current.chatDeaths });
+      return this.componentUpdate(interaction, settingsChannelPanel(interaction.guildId));
+    }
+    if (id === 'settings:joins') {
+      const current = getGuildSettings(interaction.guildId);
+      updateGuildSettings(interaction.guildId, { chatJoins: !current.chatJoins });
       return this.componentUpdate(interaction, settingsChannelPanel(interaction.guildId));
     }
     if (id === 'settings:heads') {

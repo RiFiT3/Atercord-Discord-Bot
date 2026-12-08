@@ -3088,9 +3088,13 @@ function parseConsoleEvent(line) {
     return { type: 'achievement', kind, player, title };
   }
 
-  // Strip log prefixes like "[12:34:56] [Server thread/INFO]:" before checking
-  // the death message. The name has to be the first real word on the line.
-  const body = text.replace(/^(?:\[[^\]]{1,80}\]\s*)+:?\s*/, '');
+  // Strip log prefixes like "[12:34:56] [Server thread/INFO]:" and the
+  // Bedrock "System chat:" tag before checking the death message. The name has
+  // to be the first real word on the line.
+  const body = text
+    .replace(/^(?:\[[^\]]{1,80}\]\s*)+:?\s*/, '')
+    .replace(/^System chat:\s+/i, '')
+    .replace(/^System:\s+/i, '');
   const death = body.match(/^([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+(.+)$/);
   if (!death) return null;
   const player = cleanPlayerName(death[1]);

@@ -2692,7 +2692,7 @@ function settingsChannelPanel(guildId) {
       .setDescription(
         'Channel: ' + channel + '\n'
         + 'Player chat is always posted. Achievements are **' + (settings.chatAchievements ? 'on' : 'off') + '** '
-        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact embed with the square player head and a wiki-linked achievement name.',
+        + 'and deaths are **' + (settings.chatDeaths ? 'on' : 'off') + '**. Achievements use a compact green/purple embed and deaths use a red embed. Both show the square player head when **Player heads** is on.',
       )],
     components: [
       new ActionRowBuilder().addComponents(select),
@@ -3276,10 +3276,12 @@ function consoleAchievementEmbed(event, head = '') {
     .setDescription(description);
 }
 
-function consoleEventMessage(event) {
-  const text = cleanAlertText(event.player + ' ' + event.detail).slice(0, 1900);
-  const fence = String.fromCharCode(96, 96, 96);
-  return fence + 'ansi\n\u001b[31m' + text + '\u001b[0m\n' + fence;
+function consoleDeathEmbed(event, head = '') {
+  const text = cleanAlertText(event.detail).slice(0, 1900);
+  const description = (head ? head + ' ' : '') + '**' + cleanAlertText(event.player) + '** ' + text;
+  return new EmbedBuilder()
+    .setColor(0xed4245)
+    .setDescription(description.slice(0, 3900));
 }
 
 async function relayConsoleEventForLink(link, event) {
@@ -3293,7 +3295,7 @@ async function relayConsoleEventForLink(link, event) {
   if (getLink(link.id) !== link) return;
   let latest = getGuildSettings(link.guildId);
   if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id || !consoleEventEnabled(latest, event)) return;
-  if (event.type === 'achievement' && latest.playerHeads) {
+  if (latest.playerHeads) {
     await prepareConsoleChatHeads([{ player: event.player }], link.guildId).catch((err) => {
       consoleLogLimited('eventheads:' + link.guildId, 'warn', '[console] could not prepare event head: ' + (err?.message || err), 300_000);
     });
@@ -3301,16 +3303,12 @@ async function relayConsoleEventForLink(link, event) {
     latest = getGuildSettings(link.guildId);
     if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id || !consoleEventEnabled(latest, event)) return;
   }
-  if (event.type === 'achievement') {
-    const head = latest.playerHeads ? headEmoji(event.player, link.guildId) : '';
-    await channel.send({
-      embeds: [consoleAchievementEmbed(event, head)],
-      allowedMentions: { parse: [] },
-    });
-    return;
-  }
+  const head = latest.playerHeads ? headEmoji(event.player, link.guildId) : '';
+  const embed = event.type === 'achievement'
+    ? consoleAchievementEmbed(event, head)
+    : consoleDeathEmbed(event, head);
   await channel.send({
-    content: consoleEventMessage(event),
+    embeds: [embed],
     allowedMentions: { parse: [] },
   });
 }

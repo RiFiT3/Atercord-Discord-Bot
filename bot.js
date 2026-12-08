@@ -3071,7 +3071,7 @@ function parsePlayerJoin(line) {
 // Each kind has its own toggle. Achievements use a compact color-coded embed,
 // deaths use a red embed, and joins/leaves use a yellow embed.
 const ADVANCEMENT_PATTERN = /([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+has\s+(made the advancement|completed the challenge|reached the goal)\s+\[([^\]\r\n]{1,120})\]/i;
-const JOIN_LEAVE_PATTERN = /^([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+(joined the game|left the game|logged in with entity id|logged out with entity id)\b/i;
+const JOIN_LEAVE_PATTERN = /^([A-Za-z0-9_]{1,16})(?:\[[^\]]*\])?\s+(joined the game|left the game)\b/i;
 const DEATH_PATTERN = /^(?:was slain\b|was shot\b|was blown up\b|was killed\b|was fireballed\b|was pummeled\b|was impaled\b|was skewered\b|was struck by lightning\b|was struck down\b|was squashed\b|was pricked\b|was stung\b|was bitten\b|was doomed\b|was smashed\b|was poked\b|was obliterated\b|was frozen\b|was burnt\b|was burned\b|was roasted\b|was mauled\b|was torn apart\b|was crushed\b|was dissolved\b|was incinerated\b|was devoured\b|drowned\b|blew up\b|fell\b|hit the ground too hard\b|experienced kinetic energy\b|tried to swim in lava\b|discovered the floor was lava\b|burned to death\b|went up in flames\b|starved to death\b|suffocated in a wall\b|withered away\b|froze to death\b|died\b|didn't want to live\b|left the confines\b|went off with a bang\b)/i;
 
 function consoleLineText(line) {
@@ -3706,16 +3706,6 @@ function handleConsoleMessage(state, raw) {
   const event = parseConsoleEvent(packet.data);
   if (event) {
     if (state.replayGate) return;
-    if (event.type === 'activity') {
-      // The same join can log both "joined the game" and "logged in with
-      // entity id". Collapse the second copy into the first.
-      const now = Date.now();
-      const key = event.direction + ':' + event.player;
-      state.lastActivity = state.lastActivity || new Map();
-      if (now - Number(state.lastActivity.get(key) || 0) < 5_000) return;
-      state.lastActivity.set(key, now);
-      while (state.lastActivity.size > 100) state.lastActivity.delete(state.lastActivity.keys().next().value);
-    }
     dispatchConsoleEvent(state, event);
     return;
   }

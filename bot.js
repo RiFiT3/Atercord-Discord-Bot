@@ -3706,6 +3706,16 @@ function handleConsoleMessage(state, raw) {
   const event = parseConsoleEvent(packet.data);
   if (event) {
     if (state.replayGate) return;
+    if (event.type === 'activity') {
+      // The same join can log both "joined the game" and "logged in with
+      // entity id". Collapse the second copy into the first.
+      const now = Date.now();
+      const key = event.direction + ':' + event.player;
+      state.lastActivity = state.lastActivity || new Map();
+      if (now - Number(state.lastActivity.get(key) || 0) < 5_000) return;
+      state.lastActivity.set(key, now);
+      while (state.lastActivity.size > 100) state.lastActivity.delete(state.lastActivity.keys().next().value);
+    }
     dispatchConsoleEvent(state, event);
     return;
   }

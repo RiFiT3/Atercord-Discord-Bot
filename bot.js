@@ -33,6 +33,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
@@ -722,22 +723,59 @@ function extractLastStatus(html) {
 
 function extractAjaxToken(html) {
   if (!html) return '';
+  // Aternos now builds the token inside an obfuscated inline script instead of
+  // writing `AJAX_TOKEN = "..."` in plain text. Evaluate those scripts in a
+  // tiny browser-shaped sandbox and read the value back.
+  const scripts = [...String(html).matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)]
+    .map((match) => match[1])
+    .filter((script) => /AJAX_TOKEN|headertoken/i.test(script) && !/\bsrc\s*=/i.test(script));
+  for (const script of scripts.slice(0, 8)) {
+    try {
+      function DocumentType() {}
+      const window = {
+        Map,
+        atob: (value) => Buffer.from(String(value), 'base64').toString('binary'),
+        btoa: (value) => Buffer.from(String(value), 'binary').toString('base64'),
+        document: {
+          doctype: new DocumentType(),
+          cookie: '',
+          getElementById: () => null,
+          querySelector: () => null,
+          querySelectorAll: () => [],
+        },
+        setTimeout: (fn) => { try { if (typeof fn === 'function') fn(); } catch {} return 0; },
+        setInterval: () => 0,
+        clearTimeout: () => {},
+        clearInterval: () => {},
+        DocumentType,
+      };
+      window.window = window;
+      window.self = window;
+      const sandbox = vm.createContext(window);
+      vm.runInContext(script, sandbox, { timeout: 1000 });
+      const token = String(window.AJAX_TOKEN || sandbox.AJAX_TOKEN || '').trim();
+      if (/^[A-Za-z0-9_-]{8,128}$/.test(token)) return token;
+    } catch {}
+  }
+
+  // Older pages wrote the token directly. Keep these fallbacks for hosts that
+  // still serve the previous panel markup.
   const patterns = [
-    /AJAX_TOKEN\s*=\s*['"]([a-zA-Z0-9]{8,64})['"]/,
-    /headertoken\s*=\s*['"]([a-zA-Z0-9]{8,64})['"]/,
-    /\?\s*['"]([a-zA-Z0-9]{12,36})['"]\s*:/,
+    /AJAX_TOKEN\s*=\s*['"]([a-zA-Z0-9_-]{8,128})['"]/,
+    /headertoken\s*=\s*['"]([a-zA-Z0-9_-]{8,128})['"]/,
+    /\?\s*['"]([a-zA-Z0-9]{12,64})['"]\s*:/,
   ];
   for (const pattern of patterns) {
     const match = html.match(pattern);
     if (match) return match[1];
   }
-  const ternary = html.match(/\?\s*([^:]{1,160}):/);
+  const ternary = html.match(/\?\s*([^:]{1,200}):/);
   if (ternary) {
     const parts = [...ternary[1].matchAll(/['"]([a-zA-Z0-9]+)['"]/g)].map((m) => m[1]);
     if (parts.length) {
       if (ternary[1].includes('.reverse()')) parts.reverse();
       const token = parts.join('');
-      if (token.length >= 12 && token.length <= 36) return token;
+      if (token.length >= 12 && token.length <= 64) return token;
     }
   }
   return '';
@@ -1000,19 +1038,33 @@ class AternosClient {
     }
     const page = await this.fetchPage(creds);
     if (page.token) this.rememberToken(key, page.token);
-    return page.token || '';
+    if (page.token) return page.token;
+
+    // The token script sits in the panel's global markup. If the server page
+    // did not contain it, read the server list before giving up.
+    const sec = generateSec();
+    const url = `https://aternos.org/servers/?_=${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const res = await request(url, this.cookiesFor(creds, sec), {
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      'Pragma': 'no-cache',
+      'Referer': 'https://aternos.org/server/',
+    }, 9000);
+    const token = extractAjaxToken(res.body || '');
+    if (token) this.rememberToken(key, token);
+    return token;
   }
 
   buildActionUrl(action, sec, token, serverCookie, extra = '') {
     const params = new URLSearchParams();
-    if (action === 'start') {
-      for (const [key, value] of Object.entries({ confirmed: 'true', watchedAd: 'true', dismissUpdate: 'true', acceptEula: 'true', 'accept-eula': 'true', headstart: 'false', 'access-credits': 'false' })) params.set(key, value);
-    } else if (action === 'restart') {
-      for (const [key, value] of Object.entries({ headstart: 'false', 'access-credits': 'false', acceptEula: 'true', 'accept-eula': 'true' })) params.set(key, value);
+    // Aternos' current panel only sends these two flags for start/restart.
+    // The old confirmed/watchedAd/acceptEula parameters are gone and sending
+    // them can make the action endpoint reject the request.
+    if (action === 'start' || action === 'restart') {
+      params.set('headstart', 'false');
+      params.set('access-credits', 'false');
     }
     params.set('SEC', sec.sec);
     params.set('TOKEN', token);
-    params.set('headertoken', token);
     if (serverCookie) params.set('SERVER', serverCookie);
     if (extra) for (const [key, value] of Object.entries(extra)) params.set(key, String(value));
     return `https://aternos.org/ajax/server/${action}?${params.toString()}`;
@@ -5539,7 +5591,7 @@ if (isMain) main();
 
 export {
   AternosError, aternos, canonicalAddress, cleanMotd, cleanPlayerName, cleanVersion,
-  copyAddress, displayAddress, editionAddress, extractLastStatus, formatAddress,
+  copyAddress, displayAddress, editionAddress, extractAjaxToken, extractLastStatus, formatAddress,
   formatCountdown, formatMotd, getActiveLink, getGuildSettings, getLinkStatus, main, mapStatus,
   normalizeServerCookie, normalizeSession, onlineNoticeContent, parseConsoleEvent, parsePlayerChat, parseServerCards,
   pingMinecraftServer, removeLink, saveLink, serverEdition, statusEmbed, stripMinecraftFormatting,

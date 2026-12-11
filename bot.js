@@ -1054,20 +1054,21 @@ class AternosClient {
     return token;
   }
 
-  buildActionUrl(action, sec, token, serverCookie, extra = '') {
+  buildActionUrl(action, serverCookie, extra = '') {
+    const endpoints = {
+      start: 'server/start',
+      restart: 'server/restart',
+      stop: 'server/stop',
+      confirm: 'server/confirm-queue',
+    };
+    const endpoint = endpoints[action] || `server/${action}`;
     const params = new URLSearchParams();
-    // Aternos' current panel only sends these two flags for start/restart.
-    // The old confirmed/watchedAd/acceptEula parameters are gone and sending
-    // them can make the action endpoint reject the request.
-    if (action === 'start' || action === 'restart') {
-      params.set('headstart', 'false');
-      params.set('access-credits', 'false');
-    }
-    params.set('SEC', sec.sec);
-    params.set('TOKEN', token);
+    // Current panel sends only access-credits on start. headstart, confirmed,
+    // watchedAd, and acceptEula are gone.
+    if (action === 'start') params.set('access-credits', 'false');
     if (serverCookie) params.set('SERVER', serverCookie);
     if (extra) for (const [key, value] of Object.entries(extra)) params.set(key, String(value));
-    return `https://aternos.org/ajax/server/${action}?${params.toString()}`;
+    return `https://aternos.org/ajax/${endpoint}?${params.toString()}`;
   }
 
   classifyResponse(raw, action = '') {
@@ -1140,17 +1141,17 @@ class AternosClient {
     // confirmation/retry instead of relying on the two-minute cache.
     const token = tokenOverride || await this.getToken(creds, true);
     if (!token) throw new AternosError('NO_TOKEN', 'Could not read the Aternos authorization token. Re-link the server.');
-    const sec = generateSec();
     const serverCookie = normalizeServerCookie(creds.serverCookie);
-    const url = this.buildActionUrl(action, sec, token, serverCookie, extra);
-    const raw = await request(url, this.cookiesFor(creds, sec), {
+    const url = this.buildActionUrl(action, serverCookie, extra);
+    // The panel replaced the old SEC/TOKEN query pair (and ATERNOS_SEC_*
+    // cookie) with the AJAX token in a request header.
+    const raw = await request(url, this.cookiesFor(creds), {
+      'X-Ajax-Token': token,
       'X-Requested-With': 'XMLHttpRequest',
       'Accept': 'application/json, text/javascript, */*; q=0.01',
       'Referer': 'https://aternos.org/server/',
-      'headertoken': token,
-      'X-Headertoken': token,
     }, 9000);
-    return { raw: raw.body || '', token, sec, status: raw.status };
+    return { raw: raw.body || '', token, status: raw.status };
   }
 
   async confirmQueue(creds) {
@@ -1162,7 +1163,7 @@ class AternosClient {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const token = await this.getToken(creds, attempt > 0);
         if (!token) throw new AternosError('NO_TOKEN', 'Could not read the Aternos authorization token. Re-link the server.', true);
-        const result = await this.rawAction(creds, 'confirm', { headstart: 'false', 'access-credits': 'false' }, token);
+        const result = await this.rawAction(creds, 'confirm', {}, token);
         const raw = String(result.raw || '');
         if (result.status >= 200 && result.status < 300 && !raw.trim()) return { success: true, message: '' };
         if (isLoginPage(raw)) throw new AternosError('INVALID_SESSION', 'This ATERNOS_SESSION cookie is invalid or expired. Re-link the server.');
@@ -1224,24 +1225,22 @@ class AternosClient {
       let rounds = 0;
       while (parsed.kind !== 'ok' && parsed.kind !== 'fail' && rounds < 3) {
         rounds++;
-        const extra = { confirmed: 'true', watchedAd: 'true', acceptEula: 'true', 'accept-eula': 'true' };
         if (parsed.kind === 'confirm') {
-          await this.rawAction(creds, 'confirm', extra).catch(() => null);
-          result = await this.rawAction(creds, action, { dismissUpdate: 'true' });
+          // runAction already holds this server's action lock, so send the
+          // confirm request directly instead of re-entering confirmQueue().
+          await this.rawAction(creds, 'confirm').catch(() => null);
+          result = await this.rawAction(creds, action);
           parsed = this.classifyResponse(result.raw, action);
         } else if (parsed.kind === 'eula') {
-          // Aternos' current endpoint is /ajax/server/accept-eula. Keep the
-          // older aliases as fallbacks for hosts that still use them.
-          await this.rawAction(creds, 'accept-eula', {}).catch(() => null);
-          await request('https://aternos.org/ajax/eula?accept=true&eula=true', this.cookiesFor(creds, generateSec()), { 'X-Requested-With': 'XMLHttpRequest', 'Referer': 'https://aternos.org/server/' }, 7000).catch(() => null);
-          await request('https://aternos.org/ajax/server/eula?accept=true&eula=true', this.cookiesFor(creds, generateSec()), { 'X-Requested-With': 'XMLHttpRequest', 'Referer': 'https://aternos.org/server/' }, 7000).catch(() => null);
-          result = await this.rawAction(creds, action, { acceptEula: 'true', 'accept-eula': 'true' });
+          // The panel accepts the EULA by repeating the start request with
+          // acceptEula=true; there is no separate EULA endpoint anymore.
+          result = await this.rawAction(creds, action, { acceptEula: 'true' });
           parsed = this.classifyResponse(result.raw, action);
         } else if (parsed.kind === 'update') {
-          result = await this.rawAction(creds, action, { dismissUpdate: 'true', update: 'false', ignoreUpdate: 'true' });
+          result = await this.rawAction(creds, action, { dismissUpdate: 'true' });
           parsed = this.classifyResponse(result.raw, action);
         } else if (parsed.kind === 'token') {
-          result = await this.rawAction(creds, action, extra);
+          result = await this.rawAction(creds, action);
           parsed = this.classifyResponse(result.raw, action);
         } else break;
       }

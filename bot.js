@@ -1148,8 +1148,14 @@ class AternosClient {
     const raw = await request(url, this.cookiesFor(creds), {
       'X-Ajax-Token': token,
       'X-Requested-With': 'XMLHttpRequest',
-      'Accept': 'application/json, text/javascript, */*; q=0.01',
+      'Accept': '*/*',
       'Referer': 'https://aternos.org/server/',
+      // The panel sends these as a normal same-origin fetch. The wreq
+      // defaults describe a top-level navigation, which the new action
+      // endpoints can reject.
+      'Sec-Fetch-Dest': 'empty',
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Site': 'same-origin',
     }, 9000);
     return { raw: raw.body || '', token, status: raw.status };
   }

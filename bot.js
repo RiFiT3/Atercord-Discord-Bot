@@ -4570,6 +4570,7 @@ const commands = [
     .setName('configure')
     .setDescription('Link your Aternos server using your ATERNOS_SESSION cookie')
     .addStringOption((o) => o.setName('session').setDescription('The ATERNOS_SESSION cookie value from aternos.org').setRequired(true).setMaxLength(1000)),
+  new SlashCommandBuilder().setName('switch').setDescription('Switch to another server on your linked Aternos account'),
   new SlashCommandBuilder().setName('start').setDescription('Start your linked Aternos server'),
   new SlashCommandBuilder().setName('stop').setDescription('Stop your linked Aternos server'),
   new SlashCommandBuilder().setName('restart').setDescription('Restart your linked Aternos server'),
@@ -4911,7 +4912,7 @@ class BotManager {
     // this process no longer has. Answer anyway so Discord does not leave the
     // user with "The application did not respond".
     if (interaction.isMessageComponent?.() && interaction.isRepliable?.()) {
-      return this.reply(interaction, { embeds: [errorEmbed('That control is from an old session. Run `/configure` again.')] });
+      return this.reply(interaction, { embeds: [errorEmbed('That control is from an old session. Run `/configure` or `/switch` again.')] });
     }
   }
 
@@ -5048,6 +5049,7 @@ class BotManager {
       const user = userProfile(interaction);
       switch (interaction.commandName) {
         case 'configure': return await this.cmdConfigure(interaction, user);
+        case 'switch': return await this.cmdSwitch(interaction);
         case 'start': return await this.cmdAction(interaction, 'start');
         case 'stop': return await this.cmdAction(interaction, 'stop');
         case 'restart': return await this.cmdAction(interaction, 'restart');
@@ -5233,16 +5235,91 @@ class BotManager {
     });
   }
 
-  async linkServer(interaction, user, server, session) {
+  async cmdSwitch(interaction) {
+    const link = await this.requireLink(interaction);
+    if (!link) return;
+    let servers;
+    try { servers = await aternos.discoverServers(link.sessionCookie); }
+    catch (err) {
+      return this.reply(interaction, { embeds: [errorEmbed(`Your saved Aternos session could not list servers: ${friendlyError(err)}`)] });
+    }
+
+    // Switching reuses the stored session cookie, so the account is already
+    // known. Keep only servers that expose the ATERNOS_SERVER id that actions
+    // need; a card without an id cannot be selected safely.
+    const switchable = servers.filter((s) => s.serverCookie);
+    if (!switchable.length) {
+      return this.reply(interaction, { embeds: [errorEmbed('No switchable servers were found on that Aternos account. Open aternos.org/servers once, then run `/switch` again.')] });
+    }
+
+    const currentAddress = canonicalAddress(link.serverAddress);
+    const currentServer = switchable.find((s) =>
+      (link.serverCookie && s.serverCookie === link.serverCookie)
+      || (currentAddress && canonicalAddress(s.serverAddress) === currentAddress));
+    const others = switchable.filter((s) => s !== currentServer);
+    if (!others.length) {
+      return this.reply(interaction, { embeds: [new EmbedBuilder()
+        .setColor(0xf59e0b)
+        .setTitle('No Other Servers')
+        .setDescription(`Your Aternos account only has **${displayAddress(link)}**. Create another server on aternos.org, then run \`/switch\` again.`)] });
+    }
+
+    // A single alternative is faster to switch to without a dropdown.
+    if (others.length === 1) {
+      return this.linkServer(interaction, userProfile(interaction), others[0], link.sessionCookie, true);
+    }
+
+    const pendingId = crypto.randomBytes(9).toString('base64url');
+    const pendingServers = others.map((s) => ({
+      serverCookie: s.serverCookie || '',
+      serverAddress: s.serverAddress || '',
+      displayAddress: s.displayAddress || '',
+      software: s.software || '',
+      version: s.version || '',
+      port: s.port || '',
+    }));
+    this.pending.set(pendingId, {
+      userId: interaction.user.id,
+      servers: pendingServers,
+      session: link.sessionCookie,
+      mode: 'switch',
+      expires: Date.now() + PENDING_TTL,
+    });
+    while (this.pending.size > PENDING_LIMIT) {
+      this.pending.delete(this.pending.keys().next().value);
+    }
+    setTimeout(() => this.pending.delete(pendingId), PENDING_TTL).unref?.();
+
+    const listed = others.slice(0, 25).map((s) => editionAddress(formatAddress(s.serverAddress, s.displayAddress), s)).join('\n');
+    const menu = new StringSelectMenuBuilder()
+      .setCustomId(`srv:${pendingId}`)
+      .setPlaceholder('Select the Aternos server to switch to')
+      .addOptions(others.slice(0, 25).map((s) => new StringSelectMenuOptionBuilder()
+        .setLabel(formatAddress(s.serverAddress, s.displayAddress).slice(0, 100))
+        .setDescription(`${s.software || 'Minecraft'} ${s.version || ''}`.replace(/\s+/g, ' ').trim().slice(0, 96) || 'Aternos server')
+        .setEmoji(editionEmojiOption(s))
+        .setValue(s.serverCookie || s.serverAddress)));
+    return this.reply(interaction, {
+      embeds: [new EmbedBuilder().setColor(0xf59e0b).setTitle('Switch Server')
+        .setDescription(`Currently using **${displayAddress(link)}**.\nFound **${others.length}** other server${others.length === 1 ? '' : 's'} on your Aternos account. Choose one below.\n\n${listed}`.slice(0, 4000))],
+      components: [new ActionRowBuilder().addComponents(menu)],
+    });
+  }
+
+  async linkServer(interaction, user, server, session, switched = false) {
     if (!server.serverCookie) return this.reply(interaction, { embeds: [errorEmbed('Aternos did not expose a server ID for this server. Try again from a fresh cookie.')] });
-    const { link, replaced } = saveLink(user, server, session);
+    const { replaced } = saveLink(user, server, session);
+    const address = editionAddress(formatAddress(server.serverAddress, server.displayAddress), server);
+    const description = switched
+      ? `Commands now target ${address}.${replaced ? ' The previous server link was replaced.' : ''}`
+      : `${address} is now linked to your Discord account.${replaced ? ' Your previous server link was replaced.' : ''}`;
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
-      .setTitle('✅ Server Linked')
-      .setDescription(`${editionAddress(formatAddress(server.serverAddress, server.displayAddress), server)} is now linked to your Discord account.${replaced ? ' Your previous server link was replaced.' : ''}`)
+      .setTitle(switched ? '🔁 Server Switched' : '✅ Server Linked')
+      .setDescription(description)
       .addFields(
         { name: 'Software', value: `${server.software || 'Minecraft'} ${server.version || ''}`.trim(), inline: true },
-        { name: 'Commands', value: '`/start` `/stop` `/restart` `/status` `/players` `/settings`', inline: false },
+        { name: 'Commands', value: '`/start` `/stop` `/restart` `/status` `/players` `/switch` `/settings`', inline: false },
       );
     return this.reply(interaction, { embeds: [embed], components: [] });
   }
@@ -5257,14 +5334,15 @@ class BotManager {
     const pending = this.pending.get(pendingId);
     try { if (!interaction.deferred && !interaction.replied) await interaction.deferUpdate(); }
     catch (err) { console.warn('[bot] deferUpdate failed:', err.code || err.message); return; }
-    if (!pending || pending.expires < Date.now()) return this.reply(interaction, { embeds: [errorEmbed('This selection expired. Run `/configure` again.')] });
+    if (!pending || pending.expires < Date.now()) return this.reply(interaction, { embeds: [errorEmbed('This selection expired. Run `/configure` or `/switch` again.')] });
     if (pending.userId !== interaction.user.id) return this.reply(interaction, { embeds: [errorEmbed('This menu belongs to another user.')] });
     this.pending.delete(pendingId);
     await this.disablePicker(interaction);
+    const rerun = pending.mode === 'switch' ? '/switch' : '/configure';
     const server = pending.servers.find((s) => (s.serverCookie || s.serverAddress) === interaction.values[0]);
-    if (!server) return this.reply(interaction, { embeds: [errorEmbed('That server is no longer available. Run `/configure` again.')] });
+    if (!server) return this.reply(interaction, { embeds: [errorEmbed(`That server is no longer available. Run \`${rerun}\` again.`)] });
     const user = userProfile(interaction);
-    try { await this.linkServer(interaction, user, server, pending.session); }
+    try { await this.linkServer(interaction, user, server, pending.session, pending.mode === 'switch'); }
     catch (err) { await this.reply(interaction, { embeds: [errorEmbed(friendlyError(err))] }); }
   }
 
@@ -5455,9 +5533,9 @@ class BotManager {
       .setTitle(`${botName} — Help`)
       .setDescription('Control an Aternos Minecraft server from Discord.')
       .addFields(
-        { name: 'Commands', value: '`/configure` `/start` `/stop` `/restart` `/status` `/players` `/settings` `/unlink` `/help`' },
+        { name: 'Commands', value: '`/configure` `/switch` `/start` `/stop` `/restart` `/status` `/players` `/settings` `/unlink` `/help`' },
         { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
-        { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. The chosen server replaces the previous link.' },
+        { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. Later, run `/switch` to change the active server without pasting the cookie again.' },
         { name: '3. Server settings', value: 'Administrators can run `/settings` to choose a live chat channel, toggle player heads, enable automatic start/restart notices, and turn Aternos queue auto-confirm on or off.' },
       )
       .setTimestamp();

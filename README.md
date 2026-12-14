@@ -40,6 +40,7 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 | Command | What it does |
 | --- | --- |
 | `/configure` | Links a server with your `ATERNOS_SESSION` cookie |
+| `/switch` | Lists the other servers on your Aternos account and switches the active one |
 | `/start` | Starts the linked server |
 | `/stop` | Stops it; says it is already offline when stopped, or already stopping while it shuts down |
 | `/restart` | Restarts it; starts it instead when it is offline, and says already restarting while it boots |
@@ -49,7 +50,7 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 | `/unlink` | Removes the link and the stored cookie |
 | `/help` | Setup notes inside Discord |
 
-Replies are private. Run `/configure` again to switch servers.
+Replies are private. Use `/switch` to change servers on the same Aternos account, or run `/configure` again with a fresh cookie to use another account.
 
 `/status` and `/players` always ask Aternos for a fresh status. Background checks are cached for up to 45 seconds so we don't hit rate limits.
 

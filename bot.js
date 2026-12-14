@@ -1833,9 +1833,15 @@ function updateGuildSettings(guildId, patch) {
 readSettingsFile();
 readLinksFile();
 
+function serverAddressPort(link, status = {}) {
+  const port = Number(status?.serverPort) || Number(status?.port) || Number(link?.port) || 0;
+  if (port) return port;
+  return serverEdition(link) === 'bedrock' ? 19132 : 25565;
+}
+
 function copyAddress(link, status = {}) {
   const address = displayAddress(link);
-  const port = Number(status?.serverPort) || 25565;
+  const port = serverAddressPort(link, status);
   return port === 25565 || !address ? address : `${address}:${port}`;
 }
 
@@ -5482,7 +5488,22 @@ class BotManager {
       return this.reply(interaction, { content: 'That server is not linked to your account.' });
     }
     await this.deletePreviousReply(interaction);
-    return this.reply(interaction, { content: `Server address: ${editionAddress(copyAddress(link), link)}` });
+    // Fenced code blocks get a copy button in Discord. Give the host and port
+    // their own block so they can be copied separately, which is what the
+    // Minecraft server screen asks for.
+    const host = displayAddress(link);
+    const port = serverAddressPort(link);
+    const content = [
+      `${editionEmojiMarkup(serverEdition(link))} **Server address**`,
+      '```',
+      host,
+      '```',
+      '**Port**',
+      '```',
+      String(port),
+      '```',
+    ].join('\n');
+    return this.reply(interaction, { content });
   }
 
   async cmdPlayers(interaction) {

@@ -2657,6 +2657,19 @@ function guildBotName(guildId) {
     || 'Atercord';
 }
 
+// Settings are shared by every link in a guild. Live chat works for Java
+// servers only, so it stays visible while at least one server linked in this
+// guild is Java (or before anyone has linked a server here).
+function guildLinks(guildId) {
+  return [...links.values()].filter((link) => String(link.guildId) === String(guildId));
+}
+
+function guildLiveChatAvailable(guildId) {
+  const linked = guildLinks(guildId);
+  if (!linked.length) return true;
+  return linked.some((link) => !isBedrockLink(link));
+}
+
 function settingsEmbed(guildId) {
   const settings = getGuildSettings(guildId);
   const botName = guildBotName(guildId);
@@ -2667,12 +2680,16 @@ function settingsEmbed(guildId) {
   const joins = settings.chatJoins ? 'On' : 'Off';
   const auto = settings.autoStatus ? 'On' : 'Off';
   const confirm = settings.autoConfirm ? 'On' : 'Off';
+  const liveChatAvailable = guildLiveChatAvailable(guildId);
+  const liveChatField = liveChatAvailable
+    ? { name: '💬 Live chats', value: channel + '\nPlayer chat, achievements (' + achievements + '), deaths (' + deaths + '), and joins/leaves (' + joins + ') from the Aternos console.', inline: false }
+    : { name: '💬 Live chats', value: 'Not available for Bedrock servers.\nBedrock console output does not expose player chat.', inline: false };
   return new EmbedBuilder()
     .setColor(0x6366f1)
     .setTitle(botName + ' Settings')
     .setDescription('Configure how ' + botName + ' posts in **' + interactionGuildName(guildId) + '**.')
     .addFields(
-      { name: '💬 Live chats', value: channel + '\nPlayer chat, achievements (' + achievements + '), deaths (' + deaths + '), and joins/leaves (' + joins + ') from the Aternos console.', inline: false },
+      liveChatField,
       { name: '🧑 Player heads', value: heads + '\nTurns the chat head icon on or off next to player names.', inline: false },
       { name: '🔔 Auto status', value: auto + '\nNotifies the user who runs `/start` or `/restart` when the server comes online.', inline: false },
       { name: '✅ Queue confirm', value: confirm + '\nAccepts the Aternos **Confirm Now** prompt automatically so the queue reservation does not expire.', inline: false },
@@ -2683,12 +2700,15 @@ function settingsEmbed(guildId) {
 
 function settingsComponents(guildId) {
   const settings = getGuildSettings(guildId);
-  return [new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
+  const buttons = [];
+  if (guildLiveChatAvailable(guildId)) {
+    buttons.push(new ButtonBuilder()
       .setCustomId('settings:live')
       .setLabel('Live chats')
       .setEmoji('💬')
-      .setStyle(settings.liveChatChannelId ? ButtonStyle.Success : ButtonStyle.Secondary),
+      .setStyle(settings.liveChatChannelId ? ButtonStyle.Success : ButtonStyle.Secondary));
+  }
+  buttons.push(
     new ButtonBuilder()
       .setCustomId('settings:heads')
       .setLabel('Player heads')
@@ -2704,7 +2724,8 @@ function settingsComponents(guildId) {
       .setLabel('Queue confirm')
       .setEmoji('✅')
       .setStyle(settings.autoConfirm ? ButtonStyle.Success : ButtonStyle.Secondary),
-  )];
+  );
+  return [new ActionRowBuilder().addComponents(...buttons)];
 }
 
 function settingsChannelPanel(guildId) {
@@ -5109,6 +5130,9 @@ class BotManager {
     const id = interaction.customId;
 
     if (id === 'settings:live') {
+      if (!guildLiveChatAvailable(interaction.guildId)) {
+        return this.settingsError(interaction, 'Live chat is not available for Bedrock servers. Switch to a Java server with `/switch` to configure it.');
+      }
       return this.componentUpdate(interaction, settingsChannelPanel(interaction.guildId));
     }
     if (id === 'settings:back') {
@@ -5170,6 +5194,9 @@ class BotManager {
   async handleSettingsChannel(interaction) {
     if (!interaction.guildId) return this.settingsError(interaction, 'Settings only work inside a Discord server.');
     if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change ' + guildBotName(interaction.guildId) + ' settings.');
+    if (!guildLiveChatAvailable(interaction.guildId)) {
+      return this.settingsError(interaction, 'Live chat is not available for Bedrock servers. Switch to a Java server with `/switch` to configure it.');
+    }
     const channelId = interaction.values?.[0];
     const channel = channelId
       ? interaction.guild.channels.cache.get(channelId) || await interaction.guild.channels.fetch(channelId).catch(() => null)

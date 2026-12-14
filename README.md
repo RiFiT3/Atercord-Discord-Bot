@@ -58,7 +58,7 @@ Run `/settings` as someone with **Manage Server** to control live chat, player h
 
 Live chat has three alert toggles: **Achievements** (green/purple embed), **Deaths** (red embed), and **Joins/Leaves** (yellow embed). All use the player head when **Player heads** is on.
 
-Bedrock servers do not send normal player chat, so live chat messages are skipped for them. With player heads on, every Bedrock player uses the Steve head; with heads off, names are prefixed with `•`.
+Bedrock servers do not send normal player chat, so live chat messages are skipped for them, and `/settings` hides the Live chats control when every linked server in the guild is Bedrock. With player heads on, every Bedrock player uses the Steve head; with heads off, names are prefixed with `•`.
 
 Settings are stored in `atercord-settings.json`. Linked servers and cookies are stored in `atercord-links.json`. Both survive restarts if the disk is persistent. `atercord-links.json` contains session cookies — never commit it, upload it, or share it. `atercord-chat-history.json` only stores fingerprints, so it is safe to delete.
 

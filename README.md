@@ -53,9 +53,11 @@ Replies are private. Run `/configure` again to switch servers.
 
 `/status` and `/players` always ask Aternos for a fresh status. Background checks are cached for up to 45 seconds so we don't hit rate limits.
 
-Run `/settings` as someone with **Manage Server** to control live chat, player heads, auto status, and queue confirm.
+Run `/settings` as someone with **Manage Server** to control live chat, player heads, auto status, and queue confirm. Live chat, auto status, and queue confirm are off by default. Player heads, achievements, deaths, and joins/leaves are on by default.
 
-Live chat has two extra toggles: **Achievements** posts a compact single-line embed with the square player head, the sentence, and the advancement name as a highlighted link to its Minecraft Wiki section. The embed sidebar is **#55FF55** for advancements and **#AA00AA** for challenges. **Deaths** posts a clean red chat message.
+Live chat has three alert toggles: **Achievements** (green/purple embed), **Deaths** (red embed), and **Joins/Leaves** (yellow embed). All use the player head when **Player heads** is on.
+
+Bedrock servers do not send normal player chat, so live chat messages are skipped for them. With player heads on, every Bedrock player uses the Steve head; with heads off, names are prefixed with `•`.
 
 Settings are stored in `atercord-settings.json`. Linked servers and cookies are stored in `atercord-links.json`. Both survive restarts if the disk is persistent. `atercord-links.json` contains session cookies — never commit it, upload it, or share it. `atercord-chat-history.json` only stores fingerprints, so it is safe to delete.
 

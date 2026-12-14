@@ -1143,9 +1143,11 @@ class AternosClient {
     if (!token) throw new AternosError('NO_TOKEN', 'Could not read the Aternos authorization token. Re-link the server.');
     const serverCookie = normalizeServerCookie(creds.serverCookie);
     const url = this.buildActionUrl(action, serverCookie, extra);
-    // The panel replaced the old SEC/TOKEN query pair (and ATERNOS_SEC_*
-    // cookie) with the AJAX token in a request header.
-    const raw = await request(url, this.cookiesFor(creds), {
+    // The panel replaced the old SEC/TOKEN query pair with the AJAX token in a
+    // request header. The browser still carries ATERNOS_SEC_* cookies, so keep
+    // creating one per request for compatibility.
+    const sec = generateSec();
+    const raw = await request(url, this.cookiesFor(creds, sec), {
       'X-Ajax-Token': token,
       'X-Requested-With': 'XMLHttpRequest',
       'Accept': '*/*',
@@ -1689,10 +1691,9 @@ const DEFAULT_GUILD_SETTINGS = Object.freeze({
   chatDeaths: true,
   chatJoins: true,
   autoStatus: false,
-  // Clicking "Confirm Now" is the step that actually keeps an Aternos queue
-  // reservation alive. Default it on for /start and /restart, but let server
-  // administrators turn it off in Settings.
-  autoConfirm: true,
+  // Queue confirmation is opt-in. When it is off, the bot still reports the
+  // queue and tells the user when it is their turn.
+  autoConfirm: false,
 });
 const guildSettings = new Map();
 
@@ -2083,7 +2084,7 @@ function statusEmbed(link, status, guildId = null, showHeads = true) {
   if (software || version) embed.addFields({ name: 'Software', value: `${software || 'Java'} ${version}`.trim(), inline: true });
   if (status.dynip) embed.addFields({ name: 'Direct IP', value: `\`${status.dynip}\``, inline: true });
   if (status.online && status.players?.list?.length) {
-    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list, guildId, showHeads).join('\n').slice(0, 1000) });
+    embed.addFields({ name: `Online players (${status.players.list.length})`, value: playerLines(status.players.list, guildId, showHeads, link).join('\n').slice(0, 1000) });
   }
   if (status.motd) embed.addFields({ name: 'MOTD', value: status.motd.slice(0, 1000) });
   embed.setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` });
@@ -3190,24 +3191,24 @@ const CONSOLE_CHAT_BACKLOG = 200;
 // tripping the limit and creating a long retry backlog.
 const CONSOLE_CHAT_MAX_INFLIGHT = 2;
 
-function consoleChatLine(chat, showHeads, guildId) {
+function consoleChatLine(chat, showHeads, guildId, link = null) {
   // Reuse a head emoji that was uploaded by an older version when one is
   // already available. This lookup never uploads, so live chat cannot consume
   // new emoji slots. Players without a cached face simply keep a plain name
   // instead of the old 👤 placeholder.
-  const head = showHeads ? headEmoji(chat.player, guildId) : '';
+  const head = headMarkForLink(link, chat.player, guildId, showHeads);
   const prefix = head ? head + ' ' : '';
   return (prefix + '**' + chat.player + '** ➔ ' + chat.message).slice(0, 2000);
 }
 
 // A batch is split by the exact lines that will be sent, so heads uploaded for
 // one player never push a near-limit message over Discord's 2000 characters.
-function consoleChatBatches(chats, showHeads, guildId) {
+function consoleChatBatches(chats, showHeads, guildId, link = null) {
   const batches = [];
   let lines = [];
   let length = 0;
   for (const chat of chats) {
-    const line = consoleChatLine(chat, showHeads, guildId);
+    const line = consoleChatLine(chat, showHeads, guildId, link);
     const nextLength = length + (lines.length ? 1 : 0) + line.length;
     if (lines.length && nextLength > 2000) {
       batches.push(lines);
@@ -3268,7 +3269,33 @@ async function prepareConsoleChatHeads(chats, guildId, client = activeClient, up
   clearTimeout(timer);
 }
 
+// Bedrock skin APIs only return Java skins, so every Bedrock player uses the
+// same Steve face. With heads off, Bedrock gets a plain bullet instead of a
+// blank space.
+function isBedrockLink(link) {
+  return serverEdition(link) === 'bedrock';
+}
+
+function headMarkForLink(link, name, guildId, showHeads) {
+  if (isBedrockLink(link)) {
+    if (!showHeads) return '•';
+    return headEmoji('Steve', guildId) || '•';
+  }
+  if (!showHeads) return '';
+  return headEmoji(name, guildId) || '';
+}
+
+function prepareHeadsForLink(chats, guildId, link, timeoutMs = HEAD_PREPARE_TIMEOUT_MS) {
+  const prepared = isBedrockLink(link)
+    ? [{ player: 'Steve' }]
+    : chats;
+  return prepareConsoleChatHeads(prepared, guildId, activeClient, syncHeadEmojis, timeoutMs);
+}
+
 async function relayConsoleChatsForLink(link, chats) {
+  // Bedrock console output does not expose player chat in the same format, so
+  // live chat is Java-only. Achievements/deaths/joins still work if enabled.
+  if (isBedrockLink(link)) return;
   if (!shouldStreamLiveChat(link) || getLink(link.id) !== link) return;
   const settings = getGuildSettings(link.guildId);
   if (!settings.liveChatChannelId || !activeClient) return;
@@ -3282,13 +3309,13 @@ async function relayConsoleChatsForLink(link, chats) {
 
   let showHeads = latest.playerHeads;
   if (showHeads) {
-    await prepareConsoleChatHeads(chats, link.guildId).catch((err) => {
+    await prepareHeadsForLink(chats, link.guildId, link).catch((err) => {
       consoleLogLimited('heads:' + link.guildId, 'warn', '[console] could not prepare chat heads: ' + (err?.message || err), 300_000);
     });
   }
   if (getLink(link.id) !== link) return;
   showHeads = getGuildSettings(link.guildId).playerHeads;
-  const batches = consoleChatBatches(chats, showHeads, link.guildId);
+  const batches = consoleChatBatches(chats, showHeads, link.guildId, link);
   let index = 0;
   for (const lines of batches) {
     const content = lines.join('\n');
@@ -3388,14 +3415,14 @@ async function relayConsoleEventForLink(link, event) {
   let latest = getGuildSettings(link.guildId);
   if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id || !consoleEventEnabled(latest, event)) return;
   if (latest.playerHeads) {
-    await prepareConsoleChatHeads([{ player: event.player }], link.guildId).catch((err) => {
+    await prepareHeadsForLink([{ player: event.player }], link.guildId, link).catch((err) => {
       consoleLogLimited('eventheads:' + link.guildId, 'warn', '[console] could not prepare event head: ' + (err?.message || err), 300_000);
     });
     if (getLink(link.id) !== link) return;
     latest = getGuildSettings(link.guildId);
     if (!latest.liveChatChannelId || latest.liveChatChannelId !== channel.id || !consoleEventEnabled(latest, event)) return;
   }
-  const head = latest.playerHeads ? headEmoji(event.player, link.guildId) : '';
+  const head = headMarkForLink(link, event.player, link.guildId, latest.playerHeads);
   const embed = event.type === 'achievement'
     ? consoleAchievementEmbed(event, head)
     : event.type === 'death'
@@ -3766,6 +3793,9 @@ function handleConsoleMessage(state, raw) {
     dispatchConsoleEvent(state, event);
     return;
   }
+  // Bedrock console output does not carry normal player chat, so do not queue
+  // or upload heads for it.
+  if (isBedrockLink(state.link)) return;
   const chat = parsePlayerChat(packet.data);
   if (!chat) return;
   // Suppress only the replayed prefix after a console stream starts. Once the
@@ -3775,7 +3805,7 @@ function handleConsoleMessage(state, raw) {
   // Start uploading a new player's face the moment they type, in parallel with
   // the send itself, so their very next line already carries the head.
   if (getGuildSettings(state.link.guildId).playerHeads && !headEmoji(chat.player, state.link.guildId)) {
-    prepareConsoleChatHeads([chat], state.link.guildId).catch(() => {});
+    prepareHeadsForLink([chat], state.link.guildId, state.link).catch(() => {});
   }
   queueConsoleChat(state, chat);
 }
@@ -4522,12 +4552,13 @@ async function startStatusNotification(link, userId, action = 'start', interacti
 
 // Player names on one line each, reusing a cached square head emoji when the
 // bot already has one. Nothing here uploads, so names never add emoji storage.
-function playerLines(names, guildId = null, showHeads = true) {
+function playerLines(names, guildId = null, showHeads = true, link = null) {
   const unique = [...new Set(names.map((n) => cleanPlayerName(n)).filter(Boolean))].slice(0, 10);
   return unique.map((name) => {
-    if (!showHeads) return name;
-    const head = headEmoji(name, guildId);
-    return head ? head + ' ' + name : name;
+    const head = headMarkForLink(link, name, guildId, showHeads);
+    if (head === '•') return '• ' + name;
+    if (!head) return name;
+    return head + ' ' + name;
   });
 }
 
@@ -5327,7 +5358,7 @@ class BotManager {
     }
     const settings = getGuildSettings(interaction.guildId);
     if (settings.playerHeads && status.online && status.players?.list?.length) {
-      await prepareConsoleChatHeads(status.players.list.map((name) => ({ player: name })), interaction.guildId, activeClient, syncHeadEmojis, HEAD_PREPARE_COMMAND_TIMEOUT_MS);
+      await prepareHeadsForLink(status.players.list.map((name) => ({ player: name })), interaction.guildId, link, HEAD_PREPARE_COMMAND_TIMEOUT_MS);
     }
     const embed = statusEmbed(link, status, interaction.guildId, settings.playerHeads);
     const row = new ActionRowBuilder().addComponents(
@@ -5389,12 +5420,12 @@ class BotManager {
     const list = status.players?.list || [];
     const settings = getGuildSettings(interaction.guildId);
     if (settings.playerHeads && list.length) {
-      await prepareConsoleChatHeads(list.map((name) => ({ player: name })), interaction.guildId, activeClient, syncHeadEmojis, HEAD_PREPARE_COMMAND_TIMEOUT_MS);
+      await prepareHeadsForLink(list.map((name) => ({ player: name })), interaction.guildId, link, HEAD_PREPARE_COMMAND_TIMEOUT_MS);
     }
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle('👥 Players')
-      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId, settings.playerHeads).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
+      .setDescription(`${editionAddress(displayAddress(link), { ...link, ...status })}\n\n${list.length ? playerLines(list, interaction.guildId, settings.playerHeads, link).join('\n').slice(0, 3300) : 'No player names were returned by the server.'}`)
       .addFields({ name: 'Count', value: `\`${status.players?.online || 0}/${status.players?.max || 20}\``, inline: true })
       .setFooter({ text: `Checked ${new Date(status.checkedAt || Date.now()).toLocaleTimeString('en-US')}` })
       .setTimestamp();

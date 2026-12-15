@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "description": "Discord bot that starts an Aternos server using commands.",
-  "main": "index.js",
+  "main": "bot.js",
   "scripts": {
-    "start": "node --max-semi-space-size=1 --optimize-for-size index.js",
-    "check": "node --check index.js && node --check server.js && node --check bot.js"
+    "start": "node --max-semi-space-size=1 --optimize-for-size bot.js",
+    "check": "node --check bot.js"
   },
   "engines": {
     "node": ">=20"

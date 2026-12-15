@@ -6,7 +6,7 @@
 It can also stop, restart, and check the server without keeping the Aternos panel open.</p>
 
 <p>
-  <a href="https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=3221310464&scope=bot%20applications.commands"><img src="https://img.shields.io/badge/Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Add Atercord to Discord"></a>
+  <a href="https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=3221310592&scope=bot%20applications.commands"><img src="https://img.shields.io/badge/Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Add Atercord to Discord"></a>
   <a href="https://discord.gg/ZQJWE6qv7k"><img src="https://img.shields.io/badge/Join_Support-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the Apexion Discord"></a>
   <a href="https://github.com/RiFiT3/Atercord-Discord-Bot/releases"><img src="https://img.shields.io/badge/Download-v1.0.0-2ea44f?style=for-the-badge&logo=github&logoColor=white" alt="Download Atercord"></a>
 </p>
@@ -22,9 +22,9 @@ It can also stop, restart, and check the server without keeping the Aternos pane
 
 ## Use the hosted bot
 
-[Add Atercord to your Discord server](https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=3221310464&scope=bot%20applications.commands)
+[Add Atercord to your Discord server](https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=3221310592&scope=bot%20applications.commands)
 
-After adding it, run `/configure` in your server.
+When you add it, the bot DMs you a 3-character setup code and posts a setup message in your server. Click **Set up server**, enter the code, and paste your `ATERNOS_SESSION` cookie. That server is then shared with everyone in the Discord server. Only the person who added the bot can change the server or its settings.
 
 > [!TIP]
 > If you have any issues, join the [Apexion Discord server](https://discord.gg/ZQJWE6qv7k) and create a ticket.
@@ -37,30 +37,32 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 
 ## Commands
 
-| Command | What it does |
-| --- | --- |
-| `/configure` | Links a server with your `ATERNOS_SESSION` cookie |
-| `/switch` | Lists the other servers on your Aternos account and switches the active one |
-| `/start` | Starts the linked server |
-| `/stop` | Stops it; says it is already offline when stopped, or already stopping while it shuts down |
-| `/restart` | Restarts it; starts it instead when it is offline, and says already restarting while it boots |
-| `/status` | Address, software, version, MOTD, and player count |
-| `/players` | Who is online right now |
-| `/settings` | Admin panel for live chat, player heads, automatic status, and queue confirmation |
-| `/unlink` | Removes the link and the stored cookie |
-| `/help` | Setup notes inside Discord |
+| Command | Who | What it does |
+| --- | --- | --- |
+| `/configure` | Bot adder | Sets up the Discord server with your `ATERNOS_SESSION` cookie. Add `code` if setup was not finished in the setup form. |
+| `/switch` | Bot adder | Lists the other servers on the same Aternos account and switches the Discord server to one of them |
+| `/start` | Everyone | Starts the shared server |
+| `/stop` | Everyone | Stops it; says it is already offline when stopped, or already stopping while it shuts down |
+| `/restart` | Everyone | Restarts it; starts it instead when it is offline, and says already restarting while it boots |
+| `/status` | Everyone | Address, software, version, MOTD, and player count |
+| `/players` | Everyone | Who is online right now |
+| `/settings` | Bot adder | Settings for live chat, player heads, automatic status, and queue confirmation |
+| `/unlink` | Bot adder / anyone in DMs | Removes the shared server and its stored cookie, or your personal DM link |
+| `/help` | Everyone | Setup notes inside Discord |
 
-Replies are private. Use `/switch` to change servers on the same Aternos account, or run `/configure` again with a fresh cookie to use another account.
+Replies are private. In a Discord server, the person who added the bot sets up one shared Aternos server, and everyone there uses it. Use `/switch` or `/configure` (bot adder only) to change it, or run `/configure` in DMs to link a personal server. Links in other Discord servers are separate.
 
 `/status` and `/players` always ask Aternos for a fresh status. Background checks are cached for up to 45 seconds so we don't hit rate limits.
 
-Run `/settings` as someone with **Manage Server** to control live chat, player heads, auto status, and queue confirm. Live chat, auto status, and queue confirm are off by default. Player heads, achievements, deaths, and joins/leaves are on by default.
+Only the person who added the bot can use `/settings`. Live chat, auto status, and queue confirm are off by default. Player heads, achievements, deaths, and joins/leaves are on by default.
+
+When the bot joins a Discord server, it looks up who added it from the server's audit log (or falls back to the server owner), creates a 3-character uppercase letter-and-digit setup code, and DMs it to that person. If DMs are closed, clicking **Set up server** shows the code only to them. The invite link includes **View Audit Log** for this. After 5 wrong codes, setup is locked for 5 minutes. If the code is lost, remove the bot and add it again.
 
 Live chat has three alert toggles: **Achievements** (green/purple embed), **Deaths** (red embed), and **Joins/Leaves** (yellow embed). All use the player head when **Player heads** is on.
 
 Bedrock servers do not send normal player chat, so live chat messages are skipped for them, and `/settings` hides the Live chats control when every linked server in the guild is Bedrock. With player heads on, every Bedrock player uses the Steve head; with heads off, names are prefixed with `•`.
 
-Settings are stored in `atercord-settings.json`. Linked servers and cookies are stored in `atercord-links.json`. Both survive restarts if the disk is persistent. `atercord-links.json` contains session cookies — never commit it, upload it, or share it. `atercord-chat-history.json` only stores fingerprints, so it is safe to delete.
+Settings and setup claims are stored in `atercord-settings.json`. Linked servers and cookies are stored in `atercord-links.json`. Both survive restarts if the disk is persistent. `atercord-links.json` contains session cookies — never commit it, upload it, or share it. `atercord-chat-history.json` only stores fingerprints, so it is safe to delete.
 
 ## Setup
 
@@ -71,7 +73,7 @@ You need Node.js 20+, a Discord bot, and an Aternos account with a server.
 3. Invite it with the `bot` and `applications.commands` scopes.
 4. Download the release archive for your OS and CPU from [Releases](#releases) and extract it.
 5. Double-click the start file for your system (`Start Atercord.bat`, `Start Atercord.command`, or `Start Atercord.sh`).
-6. Paste your token when asked, then run `/configure` in Discord with your Aternos cookie.
+6. Paste your token when asked, then finish setup in Discord with the setup code and your Aternos cookie.
 
 Slash commands can take a few minutes to appear the first time.
 
@@ -104,7 +106,7 @@ This copy does not include a token. Keep the repo private. If it goes public or 
 2. Open https://aternos.org/servers/.
 3. Open DevTools > Application > Cookies > `https://aternos.org`.
 4. Copy `ATERNOS_SESSION`.
-5. Run `/configure session:<value>`.
+5. Paste it into the setup form or `/configure session:<value>` as the bot adder.
 
 The cookie is a password. `/configure` saves it to the owner-only `atercord-links.json` so the link survives restarts, and `/unlink` removes it. Never share that file.
 
@@ -121,7 +123,7 @@ Works on Windows, macOS, and Linux.
 3. Double-click the start file for your system.
 4. Paste your token when asked.
 5. After it connects, the console prints an invite link. Open it and invite the bot with the `bot` and `applications.commands` scopes.
-6. Run `/configure` in Discord with your `ATERNOS_SESSION` cookie.
+6. Finish setup in Discord using the button and setup code the bot sends you, with your `ATERNOS_SESSION` cookie.
 
 If macOS blocks the start file, right-click it and choose Open.
 
@@ -148,19 +150,19 @@ Some free hosts to try:
 Free host setup:
 
 1. Upload the package or connect the GitHub repo.
-2. Pick Node.js 20 or newer. Use `npm start` as the start command (or `node index.js`). If the host asks for an install command, use `npm install`.
+2. Pick Node.js 20 or newer. Use `npm start` as the start command (or `node bot.js`). If the host asks for an install command, use `npm install`.
 3. Put `BOT_TOKEN` in the host's environment variables or secrets. Don't paste the token into `bot.js`.
 4. If the host requires an open port or health check, set `PORT` and use `/health`. Many bot hosts don't need a port.
 5. Start it and copy the invite link from the logs.
-6. Run `/configure` in Discord.
+6. Finish setup in Discord using the setup code and button, or `/configure code:<code> session:<cookie>`.
 
 The repo already has the files most panels look for:
 
-- `npm start`, `node index.js`, `node server.js`, and `node bot.js` all work.
+- `npm start` and `node bot.js` both work.
 - `Dockerfile`, `docker-compose.yml`, `Procfile`, `render.yaml`, `railway.json`, `fly.toml`, `app.json`, `nixpacks.toml`, `discloud.config`, `.replit`, and `ecosystem.config.cjs` are included.
 - `start.sh` and `start.bat` are there for panels that ask for a start file.
 
-If a panel asks for a start command, use `npm start`. If it asks for a main file, use `index.js`.
+If a panel asks for a start command, use `npm start`. If it asks for a main file, use `bot.js`.
 
 A few things that apply everywhere:
 
@@ -193,7 +195,7 @@ Console limits: `CONSOLE_MAX_STREAMS` caps simultaneous Aternos console sockets 
 
 ## Security
 
-Token and cookie are passwords. Don't post them. Linked servers and their Aternos session cookies are written to `atercord-links.json` (mode `0600`, and `./data` in Docker Compose). Keep that file private and never commit or upload it. The settings file contains only channel IDs and on/off switches.
+Token and cookie are passwords. Don't post them. Linked servers and their Aternos session cookies are written to `atercord-links.json` (mode `0600`, and `./data` in Docker Compose). Keep that file private and never commit or upload it. The settings file also stores setup claims (owner IDs, setup codes, and linked server IDs) but never cookies or tokens.
 
 ## Terms of Service
 
@@ -201,7 +203,7 @@ By using Atercord, you agree to these terms.
 
 1. **Aternos doesn't allow this.** Atercord automates the Aternos website, which breaks [their terms](https://aternos.gmbh/en/aternos/terms). I'm not responsible if your account or server gets suspended or banned. Use an account you can afford to lose.
 2. **No promises.** The bot or this repository can stop working, change, or be taken down at any time. There is no uptime guarantee.
-3. **Your cookie is your responsibility.** `/configure` stores your `ATERNOS_SESSION` cookie in `atercord-links.json` so the link can be restored after a restart. It is owner-only and `/unlink` removes it. If you use someone else's copy of the bot, you're trusting that person with the cookie. If you don't trust them, [run your own](#hosting). The settings file contains only channel IDs and on/off switches, never cookies or tokens.
+3. **Your cookie is your responsibility.** `/configure` stores your `ATERNOS_SESSION` cookie in `atercord-links.json` so the link can be restored after a restart. It is owner-only and `/unlink` removes it. If you use someone else's copy of the bot, you're trusting that person with the cookie. If you don't trust them, [run your own](#hosting). The settings file also stores setup claims (owner IDs, setup codes, and linked server IDs), never cookies or tokens.
 4. **No warranty.** The bot comes as-is. I can't recover a banned account, a deleted server, or a lost world.
 5. **These terms can change.** If the bot changes, these terms may change too. Continuing to use it means you accept the new version.
 

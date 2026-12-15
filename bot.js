@@ -25,6 +25,7 @@ import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder, ChannelSelectMenuBuilder, ChannelType,
   PermissionFlagsBits, MessageFlags, Options,
+  ModalBuilder, TextInputBuilder, TextInputStyle, AuditLogEvent,
 } from 'discord.js';
 import WebSocket from 'ws';
 import net from 'node:net';
@@ -111,7 +112,7 @@ const PRESENCE = process.env.BOT_PRESENCE || 'Aternos servers • /configure';
 // View Channel, Send Messages, Embed Links, Read Message History, and Manage
 // Expressions (the last one lets the bot add a guild skin emoji if application
 // emojis are unavailable). Keep this in sync with the README invite link.
-const BOT_INVITE_PERMISSIONS = '3221310464';
+const BOT_INVITE_PERMISSIONS = '3221310592';
 // Some panels expose the public route as SERVER_PORT while PORT stays at 3000.
 const PORT = Number(process.env.SERVER_PORT) || Number(process.env.PORT) || 3000;
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -1708,13 +1709,37 @@ function getLink(id) {
   return links.get(String(id)) || null;
 }
 
+function linksForUser(discordId) {
+  return [...links.values()].filter((link) => String(link.discordId) === String(discordId));
+}
+
+function linksForGuild(guildId) {
+  return [...links.values()].filter((link) => String(link.guildId || '') === String(guildId || ''));
+}
+
+function findLinkByAddressForGuild(discordId, serverAddress, guildId = '') {
+  const address = canonicalAddress(serverAddress);
+  return [...links.values()].find((link) => (
+    String(link.discordId) === String(discordId)
+    && String(link.guildId || '') === String(guildId || '')
+    && canonicalAddress(link.serverAddress) === address
+  )) || null;
+}
+
 function saveLink(user, server, session) {
-  const old = getActiveLink(user.discordId);
-  const sameAddress = old && canonicalAddress(old.serverAddress) === canonicalAddress(server.serverAddress);
+  const guildId = String(user.guildId || '');
+  const userLinks = linksForUser(user.discordId);
+  // Each guild keeps its own server link, and a DM has one personal link.
+  // Links in the same scope are replaced; links in other scopes stay.
+  const inScope = userLinks.filter((link) => String(link.guildId || '') === guildId);
+  const reusable = inScope.find((link) => (
+    canonicalAddress(link.serverAddress) === canonicalAddress(server.serverAddress)
+  ));
+  const oldLinks = inScope.filter((link) => link.id !== reusable?.id);
   const link = {
-    id: sameAddress ? old.id : newLinkId(),
+    id: reusable ? reusable.id : newLinkId(),
     discordId: user.discordId,
-    guildId: user.guildId || '',
+    guildId,
     serverAddress: server.serverAddress,
     displayAddress: server.displayAddress || '',
     serverCookie: server.serverCookie || '',
@@ -1722,40 +1747,65 @@ function saveLink(user, server, session) {
     software: server.software || '',
     version: server.version || '',
     port: server.port || '',
-    createdAt: Date.now(),
+    createdAt: reusable?.createdAt || Date.now(),
   };
-  if (old) {
-    stopConsoleForLink(old.id);
-    cancelStartNotification(old.id);
+  for (const old of [reusable, ...oldLinks].filter(Boolean)) {
     if (old.id !== link.id) {
+      stopConsoleForLink(old.id);
+      cancelStartNotification(old.id);
       links.delete(old.id);
       statusCache.delete(old.id);
+      for (const claim of guildClaims.values()) {
+        if (String(claim.linkId) === String(old.id)) {
+          saveGuildClaim({ ...claim, linkId: '' });
+        }
+      }
     }
   }
-  links.set(link.id, link);
-  userLinkIds.set(String(user.discordId), link.id);
   // A fresh link or a fresh cookie is the natural retry after a rejected
   // console handshake, so clear any pause for this server.
   const consoleKey = consoleStreamKey(link);
   if (consoleKey) consoleCooldowns.delete(consoleKey);
+  links.set(link.id, link);
+  // The active-link pointer in JSON storage is for DMs only; each guild's
+  // server comes from its verified claim.
+  if (!guildId) userLinkIds.set(String(user.discordId), link.id);
   saveLinksFile();
   invalidateStatus(link.id);
   syncConsoleForLink(link);
-  return { link, replaced: Boolean(old && !sameAddress) };
+  for (const oldGuildId of new Set([link.guildId, ...inScope.map((item) => item.guildId)])) {
+    if (oldGuildId) syncConsolesForGuild(oldGuildId);
+  }
+  return { link, replaced: Boolean(oldLinks.length) };
 }
 
-function removeLink(discordId) {
-  const old = getActiveLink(discordId);
-  if (!old) return false;
-  links.delete(old.id);
-  userLinkIds.delete(String(discordId));
+function removeLink(discordId, scope = null) {
+  const allLinks = linksForUser(discordId);
+  const oldLinks = scope === null
+    ? allLinks
+    : allLinks.filter((link) => String(link.guildId || '') === String(scope));
+  if (!oldLinks.length) return false;
+  const affectedGuilds = new Set();
+  for (const old of oldLinks) {
+    stopConsoleForLink(old.id);
+    cancelStartNotification(old.id);
+    links.delete(old.id);
+    statusCache.delete(old.id);
+    if (old.guildId) affectedGuilds.add(String(old.guildId));
+    for (const claim of guildClaims.values()) {
+      if (String(claim.linkId) === String(old.id)) {
+        saveGuildClaim({ ...claim, linkId: '' });
+      }
+    }
+  }
+  const activeId = userLinkIds.get(String(discordId));
+  if (!activeId || oldLinks.some((link) => String(link.id) === String(activeId))) {
+    const remaining = linksForUser(discordId).find((link) => !link.guildId);
+    if (remaining) userLinkIds.set(String(discordId), remaining.id);
+    else userLinkIds.delete(String(discordId));
+  }
   saveLinksFile();
-  invalidateStatus(old.id);
-  stopConsoleForLink(old.id);
-  cancelStartNotification(old.id);
-  // If another link in the guild was sharing this server, let it take over
-  // the console socket now that the active link is gone.
-  if (old.guildId) syncConsolesForGuild(old.guildId);
+  for (const guildId of affectedGuilds) syncConsolesForGuild(guildId);
   return true;
 }
 
@@ -1794,8 +1844,71 @@ function normalizeGuildSettings(raw = {}) {
     chatDeaths: raw.chatDeaths !== false,
     chatJoins: raw.chatJoins !== false,
     autoStatus: raw.autoStatus === true,
-    autoConfirm: raw.autoConfirm !== false,
+    autoConfirm: raw.autoConfirm === true,
   };
+}
+
+// Guild ownership claims live in the same settings document so the public
+// edition keeps persisting everything in its existing JSON files.
+const guildClaims = new Map();
+
+function normalizeStoredClaim(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const guildId = String(raw.guildId || '').trim();
+  const ownerId = String(raw.ownerId || '').trim();
+  if (!guildId || !ownerId) return null;
+  return {
+    guildId,
+    ownerId,
+    code: String(raw.code || '').trim().toUpperCase(),
+    verified: raw.verified === true,
+    codeDelivered: raw.codeDelivered === true,
+    linkId: String(raw.linkId || ''),
+    failedAttempts: Number(raw.failedAttempts) || 0,
+    lockedUntil: Number(raw.lockedUntil) || 0,
+    createdAt: Number(raw.createdAt) || Date.now(),
+    updatedAt: Number(raw.updatedAt) || Date.now(),
+  };
+}
+
+function getGuildClaim(guildId) {
+  if (!guildId) return null;
+  return guildClaims.get(String(guildId)) || null;
+}
+
+function saveGuildClaim(claim) {
+  if (!claim?.guildId) return null;
+  const next = normalizeStoredClaim({ ...claim, updatedAt: Date.now() });
+  if (!next) return null;
+  guildClaims.set(String(next.guildId), next);
+  saveSettingsFile();
+  return next;
+}
+
+function createGuildClaimIfMissing(claim) {
+  const existing = getGuildClaim(claim?.guildId);
+  if (existing) return existing;
+  return saveGuildClaim({
+    guildId: String(claim.guildId),
+    ownerId: String(claim.ownerId || ''),
+    code: String(claim.code || '').toUpperCase(),
+    verified: Boolean(claim.verified),
+    codeDelivered: Boolean(claim.codeDelivered),
+    linkId: claim.linkId || '',
+    createdAt: claim.createdAt || Date.now(),
+  });
+}
+
+function updateGuildClaim(guildId, patch = {}) {
+  const existing = getGuildClaim(guildId);
+  if (!existing) return null;
+  return saveGuildClaim({ ...existing, ...patch });
+}
+
+function deleteGuildClaim(guildId) {
+  if (!guildClaims.delete(String(guildId))) return false;
+  saveSettingsFile();
+  return true;
 }
 
 function readSettingsFile() {
@@ -1809,6 +1922,13 @@ function readSettingsFile() {
         guildSettings.set(String(guildId), normalizeGuildSettings(value));
       }
     }
+    const claims = parsed && typeof parsed === 'object' && parsed.claims && typeof parsed.claims === 'object'
+      ? parsed.claims
+      : {};
+    for (const [guildId, value] of Object.entries(claims)) {
+      const claim = normalizeStoredClaim({ ...value, guildId: value?.guildId || guildId });
+      if (claim) guildClaims.set(String(claim.guildId), claim);
+    }
   } catch (err) {
     if (err?.code !== 'ENOENT') console.warn(`[settings] could not read ${SETTINGS_FILE}: ${err.message}`);
   }
@@ -1821,6 +1941,7 @@ function saveSettingsFile() {
     const payload = {
       savedAt: Date.now(),
       guilds: Object.fromEntries(guildSettings.entries()),
+      claims: Object.fromEntries(guildClaims.entries()),
     };
     fs.writeFileSync(temporary, JSON.stringify(payload, null, 2), { mode: 0o600 });
     fs.renameSync(temporary, SETTINGS_FILE);
@@ -1873,10 +1994,8 @@ function readLinksFile() {
       if (!link) continue;
       const duplicateId = links.get(link.id);
       if (duplicateId) userLinkIds.delete(String(duplicateId.discordId));
-      const previousId = userLinkIds.get(String(link.discordId));
-      if (previousId && previousId !== link.id) links.delete(previousId);
       links.set(link.id, link);
-      userLinkIds.set(String(link.discordId), link.id);
+      if (!link.guildId) userLinkIds.set(String(link.discordId), link.id);
       loaded += 1;
     }
     if (loaded) console.log('[storage] restored ' + loaded + ' linked server' + (loaded === 1 ? '' : 's') + ' from ' + LINKS_FILE + '.');
@@ -1918,8 +2037,133 @@ function updateGuildSettings(guildId, patch) {
   return getGuildSettings(guildId);
 }
 
+// ---------------------------------------------------------------------------
+// Guild setup codes and guild-wide server binding
+// ---------------------------------------------------------------------------
+const CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const CODE_DIGITS = '23456789';
+const CODE_ALPHABET = CODE_LETTERS + CODE_DIGITS;
+const MAX_CLAIM_ATTEMPTS = 5;
+const CLAIM_LOCK_MS = 5 * 60_000;
+
+function generateSetupCode(random = crypto.randomBytes) {
+  const bytes = random(16);
+  const chars = [
+    CODE_LETTERS[bytes[0] % CODE_LETTERS.length],
+    CODE_DIGITS[bytes[1] % CODE_DIGITS.length],
+    CODE_ALPHABET[bytes[2] % CODE_ALPHABET.length],
+  ];
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = bytes[3 + i] % (i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
+function normalizeSetupCode(input) {
+  const cleaned = String(input ?? '').trim().toUpperCase().replace(/[\s-]+/g, '');
+  return /^[A-Z0-9]{3}$/.test(cleaned) ? cleaned : '';
+}
+
+function verifyGuildClaimCode(guildId, userId, rawCode, now = Date.now()) {
+  const claim = getGuildClaim(guildId);
+  if (!claim) return { ok: false, reason: 'no_claim', claim: null };
+  if (!claim.ownerId || String(claim.ownerId) !== String(userId || '')) {
+    return { ok: false, reason: 'not_owner', claim };
+  }
+  if (!claim.code) {
+    const updated = updateGuildClaim(guildId, { verified: true });
+    return { ok: true, reason: 'legacy', claim: updated };
+  }
+  if (Number(claim.lockedUntil || 0) > now) {
+    return { ok: false, reason: 'locked', retryAt: claim.lockedUntil, claim };
+  }
+  const code = normalizeSetupCode(rawCode);
+  if (!code || code !== claim.code) {
+    const attempts = Number(claim.failedAttempts || 0) + 1;
+    if (attempts >= MAX_CLAIM_ATTEMPTS) {
+      const locked = updateGuildClaim(guildId, {
+        failedAttempts: 0,
+        lockedUntil: now + CLAIM_LOCK_MS,
+      });
+      return { ok: false, reason: 'locked', retryAt: locked.lockedUntil, claim: locked };
+    }
+    const updated = updateGuildClaim(guildId, { failedAttempts: attempts });
+    return {
+      ok: false,
+      reason: 'bad_code',
+      attemptsLeft: MAX_CLAIM_ATTEMPTS - attempts,
+      claim: updated,
+    };
+  }
+  const updated = updateGuildClaim(guildId, { verified: true, failedAttempts: 0, lockedUntil: 0 });
+  return { ok: true, reason: 'ok', claim: updated };
+}
+
+function ensureLegacyGuildClaim(guildId, ownerId, now = Date.now()) {
+  const existing = getGuildClaim(guildId);
+  if (existing) return existing;
+  const guildLink = linksForGuild(guildId)[0] || null;
+  return createGuildClaimIfMissing({
+    guildId,
+    ownerId: guildLink?.discordId || ownerId,
+    code: generateSetupCode(),
+    verified: true,
+    codeDelivered: true,
+    linkId: guildLink?.id || '',
+    createdAt: now,
+  });
+}
+
+function migrateLegacyGuildClaims() {
+  for (const link of links.values()) {
+    if (!link?.guildId || getGuildClaim(link.guildId)) continue;
+    createGuildClaimIfMissing({
+      guildId: link.guildId,
+      ownerId: link.discordId,
+      code: generateSetupCode(),
+      verified: true,
+      codeDelivered: true,
+      linkId: link.id,
+    });
+  }
+}
+
+function resolveGuildClaimLink(guildId) {
+  const claim = getGuildClaim(guildId);
+  if (!claim || !claim.verified || !claim.linkId) return null;
+  const link = getLink(claim.linkId);
+  if (!link) return null;
+  if (String(link.discordId) !== String(claim.ownerId)) return null;
+  if (String(link.guildId || '') !== String(guildId || '')) return null;
+  return link;
+}
+
+function isBoundGuildClaimLink(linkId, guildId) {
+  const claim = getGuildClaim(guildId);
+  return Boolean(claim && claim.verified && String(claim.linkId) === String(linkId));
+}
+
+// Status check epochs let a guild-visible status from one member's command be
+// reused by other members without triggering a second Aternos request.
+const statusCheckEpochs = new Map();
+
+function noteStatusCheck(key, epoch) {
+  if (!key || !Number.isFinite(Number(epoch))) return;
+  statusCheckEpochs.delete(String(key));
+  statusCheckEpochs.set(String(key), Number(epoch));
+  while (statusCheckEpochs.size > 4000) {
+    statusCheckEpochs.delete(statusCheckEpochs.keys().next().value);
+  }
+}
+
+function cachedStatusCheckEpoch(key) {
+  return statusCheckEpochs.get(String(key)) || 0;
+}
+
 readSettingsFile();
 readLinksFile();
+migrateLegacyGuildClaims();
 
 function serverAddressPort(link, status = {}) {
   const port = Number(status?.serverPort) || Number(status?.port) || Number(link?.port) || 0;
@@ -2755,7 +2999,8 @@ function guildBotName(guildId) {
 // servers only, so it stays visible while at least one server linked in this
 // guild is Java (or before anyone has linked a server here).
 function guildLinks(guildId) {
-  return [...links.values()].filter((link) => String(link.guildId) === String(guildId));
+  const bound = resolveGuildClaimLink(guildId);
+  return bound ? [bound] : [];
 }
 
 function guildLiveChatAvailable(guildId) {
@@ -2884,16 +3129,152 @@ function settingsChannelPanel(guildId) {
   };
 }
 
+function setupPanelEmbed(guildId, ownerId, dmDelivered) {
+  const botName = guildBotName(guildId);
+  const owner = ownerId ? `<@${ownerId}>` : 'the server owner';
+  const deliveryLine = dmDelivered
+    ? `I sent ${owner} the 3-character code in a DM.`
+    : `${owner}, my DM didn't go through. Click **Set up server** and I'll show your code here — only you can see it.`;
+  return new EmbedBuilder()
+    .setColor(0x6366f1)
+    .setTitle(`${botName} setup`)
+    .setDescription(
+      `Hey — I'm here to run an Aternos server in this Discord server.\n\n${deliveryLine}\n\n`
+      + `${owner}, click **Set up server**, put the code in, then paste your Aternos cookie. `
+      + `Once that's done, anyone in this server can use \`/start\`, \`/stop\`, \`/status\`, and the rest.\n\n`
+      + `Only ${owner} can change the server or its settings. Everyone else can just use the commands.`,
+    )
+    .addFields(
+      { name: 'Saved your code?', value: 'Keep it somewhere safe. If you lose it, you will have to remove me and add me back to get a new one.' },
+    )
+    .setFooter({ text: 'Setup stays saved across bot restarts.' });
+}
 
-// ---------------------------------------------------------------------------
-// Aternos live console
-// ---------------------------------------------------------------------------
+function setupPanelComponents() {
+  return [new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('claim:open')
+      .setLabel('Set up server')
+      .setEmoji('🔧')
+      .setStyle(ButtonStyle.Primary),
+  )];
+}
+
+function setupDmEmbed(guildName, ownerId, code) {
+  return new EmbedBuilder()
+    .setColor(0x6366f1)
+    .setTitle('Your Atercord setup code')
+    .setDescription(
+      `Thanks for adding me to **${guildName || 'your Discord server'}**. Here's your setup code:\n\n`
+      + `# ${code}\n\n`
+      + `You're the only one who can set up the Aternos server for this Discord server. `
+      + `Go back to **${guildName || 'the server'}** and click **Set up server** in my message, enter this code, then paste your Aternos cookie.\n\n`
+      + `Save this code somewhere safe. If you lose it, you'll have to remove me and add me again to get a new one. `
+      + `When you're done, every member there can use \`/start\`, \`/stop\`, \`/status\` and the other commands.`,
+    )
+    .setFooter({ text: 'Keep this code to yourself.' });
+}
+
+function setupCodeEphemeralEmbed(code) {
+  return new EmbedBuilder()
+    .setColor(0x6366f1)
+    .setTitle('Your setup code')
+    .setDescription(
+      `My DM didn't go through, so here is your code (only you can see this):\n\n`
+      + `# ${code}\n\n`
+      + `Save it somewhere safe. Click **Enter the code** below to keep going — I'll ask for the code and your Aternos cookie.`,
+    );
+}
+
+function setupCodeEphemeralComponents() {
+  return [new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('claim:enter')
+      .setLabel('Enter the code')
+      .setEmoji('🔑')
+      .setStyle(ButtonStyle.Primary),
+  )];
+}
+
+function setupUnlockComponents(label = 'Enter setup code') {
+  return [new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('claim:open')
+      .setLabel(label)
+      .setEmoji('🔑')
+      .setStyle(ButtonStyle.Primary),
+  )];
+}
+
+function setupConfigModal() {
+  const codeInput = new TextInputBuilder()
+    .setCustomId('code')
+    .setLabel('3-character setup code')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMinLength(3)
+    .setMaxLength(8)
+    .setPlaceholder('ABC');
+  const sessionInput = new TextInputBuilder()
+    .setCustomId('session')
+    .setLabel('Aternos cookie')
+    .setStyle(TextInputStyle.Paragraph)
+    .setRequired(true)
+    .setMaxLength(4000)
+    .setPlaceholder('ATERNOS_SESSION=... (or paste the whole cookie list)');
+  return new ModalBuilder()
+    .setCustomId('configure:setup')
+    .setTitle('Set up your server')
+    .addComponents(
+      new ActionRowBuilder().addComponents(codeInput),
+      new ActionRowBuilder().addComponents(sessionInput),
+    );
+}
+
+async function findGuildSetupChannel(guild, client) {
+  const me = guild.members?.me
+    || (guild.members?.fetchMe ? await guild.members.fetchMe().catch(() => null) : null);
+  const canSend = (channel) => {
+    if (!channel || typeof channel.send !== 'function') return false;
+    if (![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(channel.type)) return false;
+    const permissions = channel.permissionsFor?.(me || client?.user);
+    if (permissions?.has) {
+      const needed = [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.EmbedLinks,
+      ];
+      if (!permissions.has(needed)) return false;
+    }
+    return true;
+  };
+  const candidates = [];
+  if (guild.systemChannel) candidates.push(guild.systemChannel);
+  if (guild.channels?.cache?.size) candidates.push(...guild.channels.cache.values());
+  for (const channel of candidates) {
+    if (canSend(channel)) return channel;
+  }
+  try {
+    const fetched = await guild.channels?.fetch?.();
+    if (fetched) {
+      const list = fetched instanceof Map ? [...fetched.values()] : [...(fetched.values?.() || [])];
+      const general = list.find((channel) => channel?.name === 'general' && canSend(channel));
+      if (general) return general;
+      const found = list.find(canSend);
+      if (found) return found;
+    }
+  } catch {}
+  return null;
+}
 // Aternos exposes its console over a small WebSocket protocol:
 //   wss://aternos.org/hermes/
 //   {"stream":"console","type":"start"}
 //   {"stream":"console","type":"line","data":"<Player> hello"}
 // The stream is deliberately filtered to player chat only. Joins, leaves,
 // commands, and server log noise never reach Discord.
+// ---------------------------------------------------------------------------
+// Aternos live console
+// ---------------------------------------------------------------------------
 const CONSOLE_URL = 'wss://aternos.org/hermes/';
 const CONSOLE_RETRY_BASE_MS = 5_000;
 const CONSOLE_RETRY_MAX_MS = 60_000;
@@ -2991,6 +3372,7 @@ function isConsoleStatusActive(status) {
 
 function shouldStreamLiveChat(link) {
   if (!link?.guildId || !link?.id || !activeClient) return false;
+  if (!isBoundGuildClaimLink(link.id, link.guildId)) return false;
   return Boolean(getGuildSettings(link.guildId).liveChatChannelId);
 }
 
@@ -4684,14 +5066,15 @@ const commands = [
   new SlashCommandBuilder()
     .setName('configure')
     .setDescription('Link your Aternos server using your ATERNOS_SESSION cookie')
-    .addStringOption((o) => o.setName('session').setDescription('ATERNOS_SESSION value, the Cookie header, or a full cookie list').setRequired(true).setMaxLength(6000)),
+    .addStringOption((o) => o.setName('session').setDescription('ATERNOS_SESSION value, the Cookie header, or a full cookie list').setRequired(true).setMaxLength(6000))
+    .addStringOption((o) => o.setName('code').setDescription('Only for a new server: the 3-character setup code I sent you').setRequired(false).setMaxLength(12)),
   new SlashCommandBuilder().setName('switch').setDescription('Switch to another server on your linked Aternos account'),
   new SlashCommandBuilder().setName('start').setDescription('Start your linked Aternos server'),
   new SlashCommandBuilder().setName('stop').setDescription('Stop your linked Aternos server'),
   new SlashCommandBuilder().setName('restart').setDescription('Restart your linked Aternos server'),
   new SlashCommandBuilder().setName('status').setDescription('Show the real status of your linked server'),
   new SlashCommandBuilder().setName('players').setDescription('Show players currently on your server'),
-  new SlashCommandBuilder().setName('settings').setDescription('Configure live chat, player heads, automatic status, and queue confirmation').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName('settings').setDescription('Configure live chat, player heads, automatic status, and queue confirmation'),
   new SlashCommandBuilder().setName('unlink').setDescription('Remove your linked server and stored session'),
   new SlashCommandBuilder().setName('help').setDescription('Show the bot\'s commands and setup help'),
 ].map((command) => command.toJSON());
@@ -4928,6 +5311,7 @@ class BotManager {
       } catch {}
       try { await ensureEditionEmojis(client); } catch (err) { logWarn(`[bot] edition emoji setup failed: ${err?.message || err}`); }
       try {
+        migrateLegacyGuildClaims();
         resumePersistedConsoles();
         startConsoleWatchdog();
         const liveCount = [...links.values()].filter((link) => shouldStreamLiveChat(link)).length;
@@ -5014,6 +5398,16 @@ class BotManager {
       gatewayResumeLogAt = now;
       logInfo(`[bot] gateway session resumed${count > 1 ? ` (${count} resumes this minute)` : ''}.`);
     });
+    client.on('guildCreate', (guild) => {
+      logInfo(`[bot] joined guild ${guild?.name || guild?.id || 'unknown'} (${guild?.id || '?'}).`);
+      this.setupNewGuild(guild).catch((err) => logWarn('[bot] guild setup failed: ' + (err?.message || err)));
+    });
+    client.on('guildDelete', (guild) => {
+      // An unavailable guild is a Discord outage, not a removal.
+      if (guild?.available === false) return;
+      logInfo(`[bot] removed from guild ${guild?.name || guild?.id || 'unknown'}.`);
+      this.forgetGuild(guild?.id);
+    });
   }
 
   async handleInteraction(interaction) {
@@ -5023,6 +5417,8 @@ class BotManager {
     if (interaction.isButton() && interaction.customId.startsWith('settings:')) return this.handleSettingsButton(interaction);
     if (interaction.isChannelSelectMenu?.() && interaction.customId === 'settings:livechannel') return this.handleSettingsChannel(interaction);
     if (interaction.isButton() && interaction.customId.startsWith('copyaddr:')) return this.handleCopyAddress(interaction);
+    if (interaction.isButton?.() && (interaction.customId === 'claim:open' || interaction.customId === 'claim:enter')) return this.handleClaimOpen(interaction);
+    if (interaction.isModalSubmit?.() && interaction.customId === 'configure:setup') return this.handleSetupModal(interaction);
     // Menus and buttons from messages posted before a restart point at state
     // this process no longer has. Answer anyway so Discord does not leave the
     // user with "The application did not respond".
@@ -5209,9 +5605,271 @@ class BotManager {
     } catch {}
   }
 
+  // Used by the setup message, the setup modal, `/configure`, and `/settings`
+  // / its buttons. Returns `{ ok, claim, message, unverified }`.
+  claimAccess(interaction, { adopt = false, allowUnverified = false } = {}) {
+    if (!interaction.guildId) return { ok: true, claim: null };
+    const guildId = String(interaction.guildId);
+    const userId = String(interaction.user?.id || '');
+    let claim = getGuildClaim(guildId);
+    if (!claim) {
+      // Before setup codes, an existing guild link belongs to its owner. With
+      // no claim and no link, only a server manager can adopt the guild.
+      const hasGuildLink = linksForGuild(guildId).length > 0;
+      if (adopt && (hasGuildLink || canManageGuild(interaction))) {
+        claim = ensureLegacyGuildClaim(guildId, userId);
+      }
+      if (!claim) {
+        return {
+          ok: false,
+          message: 'The person who added me needs to finish setting me up for this server first. If this is an older setup, someone with Manage Server can run `/configure` or `/settings` once.',
+        };
+      }
+    }
+    if (String(claim.ownerId) !== userId) {
+      return {
+        ok: false,
+        message: `Only <@${claim.ownerId}> can set up or change the server and settings for this Discord server.`,
+      };
+    }
+    if (!claim.verified && !allowUnverified) {
+      return {
+        ok: false,
+        unverified: true,
+        message: 'Enter your 3-character setup code first. Click **Set up server** below — only you can see the form.',
+      };
+    }
+    return { ok: true, claim };
+  }
+
+  claimCodeError(result) {
+    if (result.reason === 'locked') {
+      const minutes = Math.max(1, Math.ceil(((result.retryAt || Date.now()) - Date.now()) / 60_000));
+      return `Too many wrong codes. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+    }
+    if (result.reason === 'bad_code') {
+      const left = Number(result.attemptsLeft) || 0;
+      return `That setup code doesn't match. Check the code I sent you.${left ? ` You have ${left} tr${left === 1 ? 'y' : 'ies'} left.` : ''}`;
+    }
+    if (result.reason === 'not_owner') return 'This setup code belongs to the person who added me, not to you.';
+    return 'I could not find the setup for this server. Remove me and add me again to start fresh.';
+  }
+
+  settingsAccess(interaction) {
+    if (!interaction.guildId) return { ok: false, message: 'Settings only work inside a Discord server.' };
+    const claim = getGuildClaim(interaction.guildId);
+    if (!claim && !canManageGuild(interaction)) {
+      return {
+        ok: false,
+        message: 'Only someone who manages this server can set up ' + guildBotName(interaction.guildId) + ' settings first.',
+      };
+    }
+    return this.claimAccess(interaction, { adopt: true });
+  }
+
+  async setupNewGuild(guild, client = activeClient) {
+    if (!guild?.id) return null;
+    if (getGuildClaim(guild.id)) return getGuildClaim(guild.id);
+    const botId = String(client?.user?.id || guild.members?.me?.id || '');
+    let ownerId = '';
+    try {
+      if (guild.fetchAuditLogs) {
+        const logs = await guild.fetchAuditLogs({ type: AuditLogEvent.BotAdd, limit: 8 });
+        const entries = logs?.entries;
+        const list = entries instanceof Map ? [...entries.values()] : [...(entries?.values?.() || [])];
+        const entry = list.find((item) => {
+          const targetId = String(item?.targetId || item?.target?.id || '');
+          return !targetId || targetId === botId;
+        });
+        ownerId = String(entry?.executorId || entry?.executor?.id || '').trim();
+      }
+    } catch {}
+    if (!ownerId) ownerId = String(guild.ownerId || '').trim();
+    if (!ownerId) return null;
+    const code = generateSetupCode();
+    let claim = createGuildClaimIfMissing({
+      guildId: guild.id,
+      ownerId,
+      code,
+      verified: false,
+      codeDelivered: false,
+      linkId: '',
+    });
+    if (!claim) return null;
+    // Another concurrent guildCreate for the same guild already owns delivery.
+    if (claim.code !== code) return claim;
+
+    let dmDelivered = false;
+    try {
+      const owner = await client?.users?.fetch?.(ownerId);
+      if (owner?.send) {
+        const sent = await owner.send({ embeds: [setupDmEmbed(guild.name, guild.id, code)] });
+        dmDelivered = Boolean(sent);
+      }
+    } catch {}
+    claim = updateGuildClaim(guild.id, { codeDelivered: dmDelivered }) || claim;
+
+    const channel = await findGuildSetupChannel(guild, client);
+    if (channel) {
+      try {
+        await channel.send({
+          embeds: [setupPanelEmbed(guild.id, ownerId, dmDelivered)],
+          components: setupPanelComponents(),
+        });
+      } catch (err) {
+        logWarn('[bot] could not post setup panel: ' + (err?.message || err));
+      }
+    }
+    return claim;
+  }
+
+  forgetGuild(guildId) {
+    if (!guildId) return;
+    const guildKey = String(guildId);
+    const owners = new Set();
+    for (const link of linksForGuild(guildKey)) {
+      owners.add(String(link.discordId));
+      stopConsoleForLink(link.id);
+      cancelStartNotification(link.id);
+      links.delete(link.id);
+      statusCache.delete(link.id);
+    }
+    for (const ownerId of owners) {
+      const activeId = userLinkIds.get(ownerId);
+      if (!activeId || !links.has(activeId)) {
+        const fallback = linksForUser(ownerId).find((link) => !link.guildId);
+        if (fallback) userLinkIds.set(ownerId, fallback.id);
+        else userLinkIds.delete(ownerId);
+      }
+    }
+    guildClaims.delete(guildKey);
+    guildSettings.delete(guildKey);
+    saveLinksFile();
+    saveSettingsFile();
+  }
+
+  async handleClaimOpen(interaction) {
+    if (!interaction.guildId) {
+      return this.reply(interaction, { embeds: [errorEmbed('This button only works inside the Discord server.')] });
+    }
+    const claim = getGuildClaim(interaction.guildId);
+    if (!claim) {
+      return this.reply(interaction, {
+        embeds: [errorEmbed('Setup for this server is not ready. If you just added me, remove me and add me again.')],
+      });
+    }
+    if (String(claim.ownerId) !== String(interaction.user?.id || '')) {
+      return this.reply(interaction, {
+        embeds: [errorEmbed(`Only <@${claim.ownerId}> can set up the server for this Discord server.`)],
+      });
+    }
+    if (interaction.customId === 'claim:open' && !claim.codeDelivered) {
+      // DMs were closed when I was added, so show the code here where only
+      // the owner can see it. They can then open the setup form.
+      return this.reply(interaction, {
+        embeds: [setupCodeEphemeralEmbed(claim.code)],
+        components: setupCodeEphemeralComponents(),
+      });
+    }
+    try {
+      await interaction.showModal(setupConfigModal());
+    } catch (err) {
+      logWarn('[bot] could not open setup form: ' + (err?.code || err?.message));
+      return this.reply(interaction, {
+        embeds: [errorEmbed('I could not open the setup form. Try clicking the button again.')],
+      });
+    }
+  }
+
+  async handleSetupModal(interaction) {
+    if (!(await this.defer(interaction))) return;
+    const cleanup = this.deletePreviousReply(interaction).catch(() => {});
+    this.pendingReplyCleanups.set(interaction, cleanup);
+    try {
+      if (!interaction.guildId) {
+        return this.reply(interaction, { embeds: [errorEmbed('Setup only works inside a Discord server.')] });
+      }
+      const claim = getGuildClaim(interaction.guildId);
+      if (!claim) {
+        return this.reply(interaction, { embeds: [errorEmbed('Setup for this server is missing. Remove me and add me again.')] });
+      }
+      if (String(claim.ownerId) !== String(interaction.user?.id || '')) {
+        return this.reply(interaction, { embeds: [errorEmbed(`Only <@${claim.ownerId}> can set up the server for this Discord server.`)] });
+      }
+      const rawCode = interaction.fields?.getTextInputValue?.('code') || '';
+      if (!claim.verified) {
+        const verified = verifyGuildClaimCode(interaction.guildId, interaction.user.id, rawCode);
+        if (!verified.ok) {
+          return this.reply(interaction, { embeds: [errorEmbed(this.claimCodeError(verified))] });
+        }
+      }
+      const rawSession = interaction.fields?.getTextInputValue?.('session') || '';
+      return await this.configureSession(interaction, userProfile(interaction), rawSession);
+    } catch (err) {
+      console.error('[bot] setup failed:', err);
+      return this.reply(interaction, { embeds: [errorEmbed(friendlyError(err))] });
+    }
+  }
+
+  async configureSession(interaction, user, rawSession) {
+    let session;
+    try { session = normalizeSession(rawSession); }
+    catch (err) { return this.reply(interaction, { embeds: [errorEmbed(err.message)] }); }
+    let servers;
+    try { servers = await aternos.discoverServers(session); }
+    catch (err) { return this.reply(interaction, { embeds: [errorEmbed(`That Aternos session could not be verified: ${friendlyError(err)}`)] }); }
+    if (!servers.length) return this.reply(interaction, { embeds: [errorEmbed('No servers were found on that Aternos account. Make sure the cookie is fresh and the account owns a server.')] });
+    if (servers.length === 1) return this.linkServer(interaction, user, servers[0], session);
+    return this.presentServerPicker(interaction, user, servers, session);
+  }
+
+  async presentServerPicker(interaction, user, servers, session) {
+    const pendingId = crypto.randomBytes(9).toString('base64url');
+    const pendingServers = servers.map((s) => ({
+      serverCookie: s.serverCookie || '',
+      serverAddress: s.serverAddress || '',
+      displayAddress: s.displayAddress || '',
+      software: s.software || '',
+      version: s.version || '',
+      port: s.port || '',
+    }));
+    this.pending.set(pendingId, {
+      userId: interaction.user.id,
+      guildId: interaction.guildId || '',
+      servers: pendingServers,
+      session,
+      mode: 'configure',
+      expires: Date.now() + PENDING_TTL,
+    });
+    while (this.pending.size > PENDING_LIMIT) {
+      this.pending.delete(this.pending.keys().next().value);
+    }
+    setTimeout(() => this.pending.delete(pendingId), PENDING_TTL).unref?.();
+    const listed = servers.slice(0, 25).map((s) => editionAddress(formatAddress(s.serverAddress, s.displayAddress), s)).join('\n');
+    const menu = new StringSelectMenuBuilder()
+      .setCustomId(`srv:${pendingId}`)
+      .setPlaceholder('Select the Aternos server to link')
+      .addOptions(servers.slice(0, 25).map((s) => new StringSelectMenuOptionBuilder()
+        .setLabel(formatAddress(s.serverAddress, s.displayAddress).slice(0, 100))
+        .setDescription(`${s.software || 'Minecraft'} ${s.version || ''}`.replace(/\s+/g, ' ').trim().slice(0, 96) || 'Aternos server')
+        .setEmoji(editionEmojiOption(s))
+        .setValue(s.serverCookie || s.serverAddress)));
+    return this.reply(interaction, {
+      embeds: [new EmbedBuilder().setColor(0xf59e0b).setTitle('Select your server')
+        .setDescription(`Found **${servers.length}** servers on this Aternos account. Choose one below.\n\n${listed}`.slice(0, 4000))],
+      components: [new ActionRowBuilder().addComponents(menu)],
+    });
+  }
+
   async cmdSettings(interaction) {
-    if (!interaction.guildId) return this.reply(interaction, { embeds: [errorEmbed('Settings only work inside a Discord server.')] });
-    if (!canManageGuild(interaction)) return this.reply(interaction, { embeds: [errorEmbed('You need the **Manage Server** permission to change ' + guildBotName(interaction.guildId) + ' settings.')] });
+    const access = this.settingsAccess(interaction);
+    if (!access.ok) return this.reply(interaction, {
+      embeds: [new EmbedBuilder()
+        .setColor(0xf59e0b)
+        .setTitle(guildBotName(interaction.guildId) + ' Settings')
+        .setDescription(access.message)],
+      components: access.unverified ? setupUnlockComponents() : [],
+    });
     return this.reply(interaction, {
       embeds: [settingsEmbed(interaction.guildId)],
       components: settingsComponents(interaction.guildId),
@@ -5219,8 +5877,8 @@ class BotManager {
   }
 
   async handleSettingsButton(interaction) {
-    if (!interaction.guildId) return this.settingsError(interaction, 'Settings only work inside a Discord server.');
-    if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change ' + guildBotName(interaction.guildId) + ' settings.');
+    const access = this.settingsAccess(interaction);
+    if (!access.ok) return this.settingsError(interaction, access.message);
     const id = interaction.customId;
 
     if (id === 'settings:live') {
@@ -5286,8 +5944,8 @@ class BotManager {
   }
 
   async handleSettingsChannel(interaction) {
-    if (!interaction.guildId) return this.settingsError(interaction, 'Settings only work inside a Discord server.');
-    if (!canManageGuild(interaction)) return this.settingsError(interaction, 'You need the **Manage Server** permission to change ' + guildBotName(interaction.guildId) + ' settings.');
+    const access = this.settingsAccess(interaction);
+    if (!access.ok) return this.settingsError(interaction, access.message);
     if (!guildLiveChatAvailable(interaction.guildId)) {
       return this.settingsError(interaction, 'Live chat is not available for Bedrock servers. Switch to a Java server with `/switch` to configure it.');
     }
@@ -5312,51 +5970,46 @@ class BotManager {
   }
 
   async cmdConfigure(interaction, user) {
-    const rawSession = interaction.options.getString('session', true);
-    let session;
-    try { session = normalizeSession(rawSession); }
-    catch (err) { return this.reply(interaction, { embeds: [errorEmbed(err.message)] }); }
-    let servers;
-    try { servers = await aternos.discoverServers(session); }
-    catch (err) { return this.reply(interaction, { embeds: [errorEmbed(`That Aternos session could not be verified: ${friendlyError(err)}`)] }); }
-    if (!servers.length) return this.reply(interaction, { embeds: [errorEmbed('No servers were found on that Aternos account. Make sure the cookie is fresh and the account owns a server.')] });
-
-    if (servers.length === 1) return this.linkServer(interaction, user, servers[0], session);
-
-    const pendingId = crypto.randomBytes(9).toString('base64url');
-    // Keep only the fields needed after the select-menu click. This avoids
-    // retaining the full discovery result (and its raw Aternos data) for ten
-    // minutes for every open picker.
-    const pendingServers = servers.map((s) => ({
-      serverCookie: s.serverCookie || '',
-      serverAddress: s.serverAddress || '',
-      displayAddress: s.displayAddress || '',
-      software: s.software || '',
-      version: s.version || '',
-      port: s.port || '',
-    }));
-    this.pending.set(pendingId, { userId: interaction.user.id, servers: pendingServers, session, expires: Date.now() + PENDING_TTL });
-    while (this.pending.size > PENDING_LIMIT) {
-      this.pending.delete(this.pending.keys().next().value);
+    const access = this.claimAccess(interaction, { adopt: true, allowUnverified: true });
+    if (!access.ok) {
+      return this.reply(interaction, {
+        embeds: [errorEmbed(access.message)],
+        components: access.unverified ? setupUnlockComponents() : [],
+      });
     }
-    setTimeout(() => this.pending.delete(pendingId), PENDING_TTL).unref?.();
-    const listed = servers.slice(0, 25).map((s) => editionAddress(formatAddress(s.serverAddress, s.displayAddress), s)).join('\n');
-    const menu = new StringSelectMenuBuilder()
-      .setCustomId(`srv:${pendingId}`)
-      .setPlaceholder('Select the Aternos server to link')
-      .addOptions(servers.slice(0, 25).map((s) => new StringSelectMenuOptionBuilder()
-        .setLabel(formatAddress(s.serverAddress, s.displayAddress).slice(0, 100))
-        .setDescription(`${s.software || 'Minecraft'} ${s.version || ''}`.replace(/\s+/g, ' ').trim().slice(0, 96) || 'Aternos server')
-        .setEmoji(editionEmojiOption(s))
-        .setValue(s.serverCookie || s.serverAddress)));
-    return this.reply(interaction, {
-      embeds: [new EmbedBuilder().setColor(0xf59e0b).setTitle('Select your server')
-        .setDescription(`Found **${servers.length}** servers on this Aternos account. Choose one below.\n\n${listed}`.slice(0, 4000))],
-      components: [new ActionRowBuilder().addComponents(menu)],
-    });
+    if (interaction.guildId && access.claim && !access.claim.verified) {
+      // The optional `code` option lets the owner finish setup from the slash
+      // command if they already saved the code from the DM.
+      const codeOption = typeof interaction.options.get === 'function'
+        ? interaction.options.get('code')
+        : null;
+      const supplied = typeof codeOption?.value === 'string' ? codeOption.value : '';
+      if (!supplied) {
+        return this.reply(interaction, {
+          embeds: [errorEmbed('Enter your 3-character setup code first. Click **Set up server** below — only you can see the form.')],
+          components: setupUnlockComponents(),
+        });
+      }
+      const verified = verifyGuildClaimCode(interaction.guildId, interaction.user.id, supplied);
+      if (!verified.ok) {
+        return this.reply(interaction, {
+          embeds: [errorEmbed(this.claimCodeError(verified))],
+          components: verified.reason === 'locked' ? [] : setupUnlockComponents(),
+        });
+      }
+    }
+    const rawSession = interaction.options.getString('session', true);
+    return this.configureSession(interaction, user, rawSession);
   }
 
   async cmdSwitch(interaction) {
+    const access = this.claimAccess(interaction, { adopt: true });
+    if (!access.ok) {
+      return this.reply(interaction, {
+        embeds: [errorEmbed(access.message)],
+        components: access.unverified ? setupUnlockComponents() : [],
+      });
+    }
     const link = await this.requireLink(interaction);
     if (!link) return;
     let servers;
@@ -5401,6 +6054,7 @@ class BotManager {
     }));
     this.pending.set(pendingId, {
       userId: interaction.user.id,
+      guildId: interaction.guildId || '',
       servers: pendingServers,
       session: link.sessionCookie,
       mode: 'switch',
@@ -5429,11 +6083,39 @@ class BotManager {
 
   async linkServer(interaction, user, server, session, switched = false) {
     if (!server.serverCookie) return this.reply(interaction, { embeds: [errorEmbed('Aternos did not expose a server ID for this server. Try again from a fresh cookie.')] });
-    const { replaced } = saveLink(user, server, session);
+    const guildId = String(interaction.guildId || '');
+    const scopedUser = { ...user, guildId };
+    const { link: savedLink, replaced } = saveLink(scopedUser, server, session);
+    if (guildId) {
+      // Everyone in this guild shares the server set up by its owner. Old
+      // links from other members stay with their owners but no longer point
+      // at this guild.
+      for (const other of linksForGuild(guildId)) {
+        if (String(other.id) === String(savedLink.id)) continue;
+        stopConsoleForLink(other.id);
+        cancelStartNotification(other.id);
+        invalidateStatus(other.id);
+        other.guildId = '';
+      }
+      saveLinksFile();
+      ensureLegacyGuildClaim(guildId, user.discordId);
+      const existingClaim = getGuildClaim(guildId);
+      saveGuildClaim({
+        ...existingClaim,
+        guildId,
+        ownerId: user.discordId,
+        linkId: savedLink.id,
+        verified: true,
+        codeDelivered: true,
+      });
+      syncConsolesForGuild(guildId);
+    }
     const address = editionAddress(formatAddress(server.serverAddress, server.displayAddress), server);
-    const description = switched
-      ? `Commands now target ${address}.${replaced ? ' The previous server link was replaced.' : ''}`
-      : `${address} is now linked to your Discord account.${replaced ? ' Your previous server link was replaced.' : ''}`;
+    const description = guildId
+      ? `${address} is now set up for this Discord server. Everyone here can use \`/start\`, \`/stop\`, \`/status\` and the other commands.${replaced ? ' Your previous server link was replaced.' : ''}`
+      : switched
+        ? `Commands now target ${address}.${replaced ? ' The previous server link was replaced.' : ''}`
+        : `${address} is now linked to your Discord account.${replaced ? ' Your previous server link was replaced.' : ''}`;
     const embed = new EmbedBuilder()
       .setColor(0x10b981)
       .setTitle(switched ? '🔁 Server Switched' : '✅ Server Linked')
@@ -5456,7 +6138,10 @@ class BotManager {
     try { if (!interaction.deferred && !interaction.replied) await interaction.deferUpdate(); }
     catch (err) { console.warn('[bot] deferUpdate failed:', err.code || err.message); return; }
     if (!pending || pending.expires < Date.now()) return this.reply(interaction, { embeds: [errorEmbed('This selection expired. Run `/configure` or `/switch` again.')] });
-    if (pending.userId !== interaction.user.id) return this.reply(interaction, { embeds: [errorEmbed('This menu belongs to another user.')] });
+    if (pending.userId !== interaction.user.id
+      || String(pending.guildId || '') !== String(interaction.guildId || '')) {
+      return this.reply(interaction, { embeds: [errorEmbed('This menu belongs to another user.')] });
+    }
     this.pending.delete(pendingId);
     await this.disablePicker(interaction);
     const rerun = pending.mode === 'switch' ? '/switch' : '/configure';
@@ -5468,6 +6153,33 @@ class BotManager {
   }
 
   async requireLink(interaction) {
+    if (interaction.guildId) {
+      const guildId = String(interaction.guildId);
+      const bound = resolveGuildClaimLink(guildId);
+      if (bound) return bound;
+      const claim = getGuildClaim(guildId);
+      if (claim && String(claim.ownerId) === String(interaction.user?.id || '')) {
+        const title = claim.verified ? 'No Server Set Up Yet' : 'Setup Not Finished';
+        const description = claim.verified
+          ? 'Run `/configure` with your Aternos cookie, or click **Set up server** in my setup message.'
+          : 'Enter your 3-character setup code and paste your Aternos cookie first. Click **Set up server** in my setup message.';
+        await this.reply(interaction, {
+          embeds: [new EmbedBuilder()
+            .setColor(0xf59e0b)
+            .setTitle(title)
+            .setDescription(description)],
+          components: claim.verified ? [] : setupUnlockComponents(),
+        });
+        return null;
+      }
+      await this.reply(interaction, {
+        embeds: [new EmbedBuilder().setColor(0xf59e0b).setTitle('No Server Set Up Yet')
+          .setDescription(claim
+            ? `The person who added me hasn't set up the server for this Discord server yet. Only <@${claim.ownerId}> can do that.`
+            : 'The person who added me needs to finish setting up the server for this Discord server first.')],
+      });
+      return null;
+    }
     const link = getActiveLink(interaction.user.id);
     if (!link) {
       await this.reply(interaction, {
@@ -5572,7 +6284,10 @@ class BotManager {
     if (!(await this.defer(interaction))) return;
     const id = interaction.customId.slice('copyaddr:'.length);
     const link = getLink(id);
-    if (!link || String(link.discordId) !== String(interaction.user.id)) {
+    const bound = interaction.guildId ? resolveGuildClaimLink(interaction.guildId) : null;
+    const allowed = link && (String(link.discordId) === String(interaction.user.id)
+      || (bound && String(bound.id) === String(link.id)));
+    if (!allowed) {
       return this.reply(interaction, { content: 'That server is not linked to your account.' });
     }
     await this.deletePreviousReply(interaction);
@@ -5647,9 +6362,42 @@ class BotManager {
   }
 
   async cmdUnlink(interaction) {
-    if (!getActiveLink(interaction.user.id)) return this.reply(interaction, { embeds: [errorEmbed('You do not have a linked server.')] });
-    removeLink(interaction.user.id);
-    return this.reply(interaction, { embeds: [new EmbedBuilder().setColor(0x10b981).setTitle('Unlinked').setDescription('Your server link and stored Aternos session have been deleted from this bot.')] });
+    const userId = String(interaction.user.id);
+    if (interaction.guildId) {
+      const guildId = String(interaction.guildId);
+      const claim = getGuildClaim(guildId);
+      if (claim && String(claim.ownerId) !== userId) {
+        return this.reply(interaction, {
+          embeds: [errorEmbed(`Only <@${claim.ownerId}> can remove the server set up for this Discord server.`)],
+        });
+      }
+      const bound = resolveGuildClaimLink(guildId);
+      if (!bound) {
+        return this.reply(interaction, {
+          embeds: [errorEmbed('No server is set up for this Discord server right now.')],
+        });
+      }
+      removeLink(userId, guildId);
+      return this.reply(interaction, {
+        embeds: [new EmbedBuilder()
+          .setColor(0x10b981)
+          .setTitle('Server Removed')
+          .setDescription('The server for this Discord server was removed, and its stored Aternos cookie was deleted. Anyone here can no longer start it until you set up a server again with `/configure`.')],
+      });
+    }
+    const personal = linksForUser(userId).filter((link) => !link.guildId);
+    if (!personal.length) {
+      return this.reply(interaction, {
+        embeds: [errorEmbed('You do not have a personal server linked in DMs. To remove a server set up for a Discord server, run `/unlink` inside that server.')],
+      });
+    }
+    removeLink(userId, '');
+    return this.reply(interaction, {
+      embeds: [new EmbedBuilder()
+        .setColor(0x10b981)
+        .setTitle('Unlinked')
+        .setDescription('Your personal server link and stored Aternos session have been deleted from this bot. Servers set up in Discord servers were not touched.')],
+    });
   }
 
   async cmdHelp(interaction) {
@@ -5667,12 +6415,14 @@ class BotManager {
     const embed = new EmbedBuilder()
       .setColor(0x6366f1)
       .setTitle(`${botName} — Help`)
-      .setDescription('Control an Aternos Minecraft server from Discord.')
+      .setDescription('Control the Aternos server linked to this Discord server.')
       .addFields(
         { name: 'Commands', value: '`/configure` `/switch` `/start` `/stop` `/restart` `/status` `/players` `/settings` `/unlink` `/help`' },
-        { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie.\n`aternos.org/servers` → DevTools → Application → Cookies → copy `ATERNOS_SESSION`.' },
-        { name: '2. Choose a server', value: 'If the account owns several servers, use the dropdown. Later, run `/switch` to change the active server without pasting the cookie again.' },
-        { name: '3. Server settings', value: 'Administrators can run `/settings` to choose a live chat channel, toggle player heads, enable automatic start/restart notices, and turn Aternos queue auto-confirm on or off.' },
+        { name: 'Who can set it up', value: 'Only the person who added me. They got a 3-character setup code in a DM and use the **Set up server** button in my setup message. If they lose the code, they have to remove me and add me back.' },
+        { name: '1. Link a server', value: 'Paste your `ATERNOS_SESSION` cookie into `/configure` or the setup form. If the account owns several servers, use the dropdown to pick one. Everyone in the Discord server can then use `/start`, `/stop`, `/status` and the rest.' },
+        { name: '2. Change servers', value: 'The person who added me can run `/switch` to move the Discord server to another Aternos server without pasting the cookie again.' },
+        { name: '3. Server settings', value: 'Only the person who added me can run `/settings` to pick a live chat channel, toggle player heads, enable automatic start/restart notices, and turn Aternos queue auto-confirm on or off.' },
+        { name: 'How to get the cookie', value: 'Log in at https://aternos.org/servers/ → DevTools → Application → Cookies → copy the `ATERNOS_SESSION` value. Pasting the whole cookie list or the `Cookie:` header works too; only `ATERNOS_SESSION` is kept.' },
       )
       .setTimestamp();
     return this.reply(interaction, { embeds: [embed] });

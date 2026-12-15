@@ -2,7 +2,7 @@ module.exports = {
   apps: [
     {
       name: 'atercord',
-      script: 'index.js',
+      script: 'bot.js',
       instances: 1,
       autorestart: true,
       max_memory_restart: '256M',

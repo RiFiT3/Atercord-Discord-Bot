@@ -1224,6 +1224,18 @@ class AternosClient {
     return { kind: 'fail', data, message };
   }
 
+  classifyResult(result, action = '') {
+    const parsed = this.classifyResponse(result?.raw, action);
+    if (parsed.kind === 'ok' || parsed.kind === 'token') return parsed;
+    // Aternos answers a rotated AJAX token with HTTP 418 and an empty
+    // {"success":false,"error":null,"data":null} body. The first action after
+    // a fresh setup often gets this once, then succeeds with a new token.
+    if (Number(result?.status) === 418) {
+      return { ...parsed, kind: 'token', staleToken: true };
+    }
+    return parsed;
+  }
+
   async rawAction(creds, action, extra = {}, tokenOverride = '') {
     // Aternos rotates/invalidates the AJAX token. Reuse the token from the
     // page fetched at the start of this action, but fetch a fresh one for any
@@ -1273,7 +1285,7 @@ class AternosClient {
         if (result.status >= 200 && result.status < 300 && !structured) {
           return { success: true, message: '' };
         }
-        const parsed = this.classifyResponse(raw, 'confirm');
+        const parsed = this.classifyResult(result, 'confirm');
         if (parsed.kind === 'ok') return { success: true, message: parsed.message || '' };
         lastError = new AternosError(
           parsed.code || 'CONFIRM_FAILED',
@@ -1318,27 +1330,37 @@ class AternosClient {
       if (!String(result.raw || '').trim() && result.status >= 200 && result.status < 300) {
         return { success: true, message: '', note, state: before?.state };
       }
-      let parsed = this.classifyResponse(result.raw, action);
+      let parsed = this.classifyResult(result, action);
       let rounds = 0;
+      let staleTokenRetries = 0;
       while (parsed.kind !== 'ok' && parsed.kind !== 'fail' && rounds < 3) {
+        if (parsed.kind === 'token' && parsed.staleToken) {
+          if (staleTokenRetries >= 1) {
+            parsed = { ...parsed, kind: 'fail' };
+            break;
+          }
+          staleTokenRetries += 1;
+        }
         rounds++;
         if (parsed.kind === 'confirm') {
           // runAction already holds this server's action lock, so send the
           // confirm request directly instead of re-entering confirmQueue().
           await this.rawAction(creds, 'confirm').catch(() => null);
           result = await this.rawAction(creds, action);
-          parsed = this.classifyResponse(result.raw, action);
+          parsed = this.classifyResult(result, action);
         } else if (parsed.kind === 'eula') {
           // The panel accepts the EULA by repeating the start request with
           // acceptEula=true; there is no separate EULA endpoint anymore.
           result = await this.rawAction(creds, action, { acceptEula: 'true' });
-          parsed = this.classifyResponse(result.raw, action);
+          parsed = this.classifyResult(result, action);
         } else if (parsed.kind === 'update') {
           result = await this.rawAction(creds, action, { dismissUpdate: 'true' });
-          parsed = this.classifyResponse(result.raw, action);
+          parsed = this.classifyResult(result, action);
         } else if (parsed.kind === 'token') {
+          // No tokenOverride here: rawAction fetches a fresh page and a fresh
+          // AJAX token before retrying the action once.
           result = await this.rawAction(creds, action);
-          parsed = this.classifyResponse(result.raw, action);
+          parsed = this.classifyResult(result, action);
         } else break;
       }
       if (parsed.kind === 'ok') return { success: true, message: parsed.message || '', note, state: before?.state };

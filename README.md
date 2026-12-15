@@ -24,7 +24,7 @@ It can also stop, restart, and check the server without keeping the Aternos pane
 
 [Add Atercord to your Discord server](https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=3221310592&scope=bot%20applications.commands)
 
-When you add it, the bot DMs you a 3-character setup code and posts a setup message in your server. Click **Set up server**, enter the code, and paste your `ATERNOS_SESSION` cookie. That server is then shared with everyone in the Discord server. Only the person who added the bot can change the server or its settings.
+When you add it, the bot DMs you a 3-character setup code. Run `/configure session:<cookie> code:<code>` in your server — or put just `code` into `/settings` or `/switch` on first use. That server is then shared with everyone in the Discord server. Only the person who added the bot can change the server or its settings. If you already saved a session in DMs or another server, the bot uses it for the new server automatically without a new code.
 
 > [!TIP]
 > If you have any issues, join the [Apexion Discord server](https://discord.gg/ZQJWE6qv7k) and create a ticket.
@@ -39,24 +39,26 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 
 | Command | Who | What it does |
 | --- | --- | --- |
-| `/configure` | Bot adder | Sets up the Discord server with your `ATERNOS_SESSION` cookie. Add `code` if setup was not finished in the setup form. |
-| `/switch` | Bot adder | Lists the other servers on the same Aternos account and switches the Discord server to one of them |
+| `/configure` | Bot adder | Sets up the Discord server with your `ATERNOS_SESSION` cookie. Add `code` until setup is verified. |
+| `/switch [code]` | Bot adder | Lists the other servers on the same Aternos account and switches the Discord server to one of them. `code` until setup is verified |
 | `/start` | Everyone | Starts the shared server |
 | `/stop` | Everyone | Stops it; says it is already offline when stopped, or already stopping while it shuts down |
 | `/restart` | Everyone | Restarts it; starts it instead when it is offline, and says already restarting while it boots |
 | `/status` | Everyone | Address, software, version, MOTD, and player count |
 | `/players` | Everyone | Who is online right now |
-| `/settings` | Bot adder | Settings for live chat, player heads, automatic status, and queue confirmation |
+| `/settings [code]` | Bot adder | Settings for live chat, player heads, automatic status, and queue confirmation. `code` until setup is verified |
 | `/unlink` | Bot adder / anyone in DMs | Removes the shared server and its stored cookie, or your personal DM link |
 | `/help` | Everyone | Setup notes inside Discord |
 
-Replies are private. In a Discord server, the person who added the bot sets up one shared Aternos server, and everyone there uses it. Use `/switch` or `/configure` (bot adder only) to change it, or run `/configure` in DMs to link a personal server. Links in other Discord servers are separate.
+Replies are private. In a Discord server, the person who added the bot sets up one shared Aternos server, and everyone there uses it. Use `/switch` or `/configure` (bot adder only) to change it. Links in other Discord servers are separate.
+
+In DMs there is no code and no owner restriction: anyone can link and use their own server with `/configure`, `/start`, `/stop`, `/restart`, `/status`, `/players`, `/switch`, and `/unlink`. When the bot adder configures a Discord server, that session is also saved in their DMs so they can run every command by DMing the bot directly.
 
 `/status` and `/players` always ask Aternos for a fresh status. Background checks are cached for up to 45 seconds so we don't hit rate limits.
 
 Only the person who added the bot can use `/settings`. Live chat, auto status, and queue confirm are off by default. Player heads, achievements, deaths, and joins/leaves are on by default.
 
-When the bot joins a Discord server, it looks up who added it from the server's audit log (or falls back to the server owner), creates a 3-character uppercase letter-and-digit setup code, and DMs it to that person. If DMs are closed, clicking **Set up server** shows the code only to them. The invite link includes **View Audit Log** for this. After 5 wrong codes, setup is locked for 5 minutes. If the code is lost, remove the bot and add it again.
+When the bot joins a Discord server, it looks up who added it from the server's audit log (or falls back to the server owner). If that person already saved a session in DMs or another server they set up, the bot uses it for the new server right away. Otherwise it creates a 3-character uppercase letter-and-digit setup code and DMs it only to them. If the code is left off `/configure`, `/settings`, or `/switch` before setup is verified, the bot privately shows the code to that person and asks for it. The invite link includes **View Audit Log** for this. After 5 wrong codes, setup is locked for 5 minutes. If the code is lost, remove the bot and add it again. Nothing about the code is posted publicly.
 
 Live chat has three alert toggles: **Achievements** (green/purple embed), **Deaths** (red embed), and **Joins/Leaves** (yellow embed). All use the player head when **Player heads** is on.
 
@@ -106,7 +108,7 @@ This copy does not include a token. Keep the repo private. If it goes public or 
 2. Open https://aternos.org/servers/.
 3. Open DevTools > Application > Cookies > `https://aternos.org`.
 4. Copy `ATERNOS_SESSION`.
-5. Paste it into the setup form or `/configure session:<value>` as the bot adder.
+5. Paste it into `/configure session:<value> code:<code>` as the bot adder (or `/configure session:<value>` after setup).
 
 The cookie is a password. `/configure` saves it to the owner-only `atercord-links.json` so the link survives restarts, and `/unlink` removes it. Never share that file.
 
@@ -123,7 +125,7 @@ Works on Windows, macOS, and Linux.
 3. Double-click the start file for your system.
 4. Paste your token when asked.
 5. After it connects, the console prints an invite link. Open it and invite the bot with the `bot` and `applications.commands` scopes.
-6. Finish setup in Discord using the button and setup code the bot sends you, with your `ATERNOS_SESSION` cookie.
+6. Finish setup in Discord by running `/configure session:<cookie> code:<code>` with the setup code the bot DMs you.
 
 If macOS blocks the start file, right-click it and choose Open.
 
@@ -154,7 +156,7 @@ Free host setup:
 3. Put `BOT_TOKEN` in the host's environment variables or secrets. Don't paste the token into `bot.js`.
 4. If the host requires an open port or health check, set `PORT` and use `/health`. Many bot hosts don't need a port.
 5. Start it and copy the invite link from the logs.
-6. Finish setup in Discord using the setup code and button, or `/configure code:<code> session:<cookie>`.
+6. Finish setup in Discord with `/configure session:<cookie> code:<code>` using the setup code the bot DMs you.
 
 The repo already has the files most panels look for:
 

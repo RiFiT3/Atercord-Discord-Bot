@@ -1,17 +1,13 @@
 <div align="center">
-  <img src="assets/banner.jpg" alt="Atercord banner" width="100%">
+  <img src="assets/icon.png" alt="Atercord logo" width="116" height="116">
 
-  <h1>
-    <img src="assets/icon.png" alt="Atercord bot icon" width="40" height="40" valign="middle">
-    Atercord
-  </h1>
+  <h1>Atercord</h1>
 
   <p><strong>Start, stop, and check your Aternos server from Discord.</strong><br>
   One shared server per Discord server, plus private controls in DMs.</p>
 
   <p>
     <a href="https://discord.com/oauth2/authorize?client_id=1564653920687489055&permissions=3221310592&scope=bot%20applications.commands"><img src="https://img.shields.io/badge/Add_to_Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Add Atercord to Discord"></a>
-    <a href="https://atercord.pages.dev"><img src="https://img.shields.io/badge/Website-111827?style=for-the-badge&logo=cloudflarepages&logoColor=white" alt="Atercord website"></a>
     <a href="https://discord.gg/ZQJWE6qv7k"><img src="https://img.shields.io/badge/Support-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Join the support server"></a>
     <a href="https://github.com/RiFiT3/Atercord-Discord-Bot/issues"><img src="https://img.shields.io/badge/Report_an_issue-24292f?style=for-the-badge&logo=github&logoColor=white" alt="Report an issue"></a>
   </p>
@@ -30,10 +26,6 @@
 4. Run `/start`. That server is now shared with everyone in the Discord server.
 
 Only the person who added the bot can run `/configure`, `/switch`, `/settings`, and `/unlink` there. Everyone else can run `/start`, `/stop`, `/restart`, `/status`, `/players`, and `/help` on the same server.
-
-The setup code is only needed until setup is verified, and only the bot adder can use it. Leave it out and the bot will ask for the code privately. Five wrong tries lock code entry for 5 minutes. Lost it? Remove the bot and add it again.
-
-If the bot adder already set Atercord up in DMs or another server they own, adding it somewhere new reuses that Aternos session automatically—no new code needed.
 
 ### Get your Aternos cookie
 
@@ -65,24 +57,41 @@ In DMs, anyone can use `/configure`, `/start`, `/stop`, `/restart`, `/status`, `
 - **Live chat:** pick a channel in `/settings` to turn it on; turn it off from the same panel.
 - **Saved sessions:** configuring a server also saves its session in the owner's DMs, so DM commands work right away.
 
-## Self-hosting
+## Hosting
 
-You need Node.js 20+ and a persistent disk. Atercord is one `bot.js` process and doesn't use a database.
+Atercord is one Node.js 20+ process and doesn't use a database. Download a build from [Releases](https://github.com/RiFiT3/Atercord-Discord-Bot/releases), extract it, and double-click `Start Atercord` for your OS—it asks for your bot token and prints an invite link. Keep the terminal open while it runs.
 
-**Quick start:** download a build from [Releases](https://github.com/RiFiT3/Atercord-Discord-Bot/releases), extract it, and open `Start Atercord` for your OS. It asks for your Discord bot token and prints an invite link.
-
-**From source:**
+If macOS blocks the start file, right-click it and choose **Open**. You can also run it yourself:
 
 ```bash
 npm install
 BOT_TOKEN=your-token npm start
 ```
 
-Set `BOT_TOKEN` in `.env` or your host's environment variables. Use `npm start` as the start command (`node bot.js` also works). The repo already includes the files most panels expect.
+### Free host setup
 
-Links and settings are saved to `atercord-links.json` and `atercord-settings.json`. On a host with temporary storage those files get wiped on restart, so use a persistent disk or a small VPS if you want servers to stay linked. Run one copy per bot token.
+1. Upload the files or connect the GitHub repo. Pick Node.js 20+ and use `npm start` as the start command (or `node bot.js`). Install command: `npm install`.
+2. Add `BOT_TOKEN` in your host's environment variables or secrets. Don't paste the token into `bot.js`.
+3. Set `PORT` only if the host asks for a port or health check (the health route is `/health`). Many bot hosts don't need one.
+4. Start the bot. If the host asks for a start file, use `start.sh` or `start.bat`; the repo already has the files most panels look for.
+5. After it connects, copy the invite link from the logs and invite the bot.
+6. Finish setup in Discord with `/configure session:<cookie> ...`.
 
-Some free hosts are blocked by Aternos. If `/configure` says the session can't be verified, grab a fresh cookie and try another host or a VPS.
+Some free hosts to try:
+
+- [Pella](https://www.pella.app/free-discord-bot-hosting)
+- [KataBump](https://katabump.com/en/discord-bot-hosting)
+- [Bot-Hosting.net](https://bot-hosting.net/discord-bot-hosting)
+- [Wispbyte](https://wispbyte.com/)
+- [SillyDev](https://sillydev.co.uk/discord-bot-hosting)
+- [Daki](https://daki.cc/products/free-bot-hosting)
+- [FPS.ms](https://fps.ms/free-discord-bot-hosting)
+- [Lunafy](https://lunafy.run/en/discord-bot-hosting)
+- [Discloud](https://discloud.com/)
+- [Railway](https://railway.com/)
+- [Oracle Cloud Always Free](https://www.oracle.com/cloud/free/)
+
+Use 256 MB RAM or more if you can, and run one copy per token. On a persistent disk, `atercord-links.json` and `atercord-settings.json` survive restarts; on temporary storage they get wiped. If `/configure` says the session can't be verified, that host's IP is probably blocked by Aternos—grab a fresh cookie and try another host or a small VPS.
 
 ## Privacy and security
 

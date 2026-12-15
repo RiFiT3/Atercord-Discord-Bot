@@ -536,14 +536,102 @@ async function request(url, cookies, headers = {}, timeoutMs = 9000) {
   }
 }
 
-function normalizeSession(raw) {
-  let text = String(raw || '').trim();
-  const explicit = [...text.matchAll(/ATERNOS_SESSION=([^;\s"']+)/gi)];
-  if (explicit.length) text = explicit[explicit.length - 1][1];
-  text = text.replace(/^ATERNOS_SESSION=/i, '').replace(/;.*$/, '').replace(/^["']|["']$/g, '').trim();
-  if (!text || text.length < 10) throw new AternosError('INVALID_INPUT', 'The ATERNOS_SESSION cookie looks invalid. Copy it again from aternos.org.');
-  return text;
+// Users paste the session in many shapes: the bare value, a full `Cookie:`
+// header, document.cookie, a DevTools Application -> Cookies table, an
+// EditThisCookie / Cookie-Editor JSON export, or a cookies.txt line. Accept all
+// of them and keep only the ATERNOS_SESSION value instead of rejecting the
+// paste because it also contains other cookies.
+const SESSION_COOKIE_NAME = 'aternos_session';
+
+function cleanSessionValue(raw) {
+  let value = String(raw ?? '').trim();
+  value = value.replace(/^["'`]+|["'`]+$/g, '');
+  // Cookie editors sometimes URL-encode the value.
+  if (/%[0-9a-f]{2}/i.test(value)) {
+    try { value = decodeURIComponent(value); } catch {}
+  }
+  return value.replace(/[\s;]+/g, '');
 }
+
+function looksLikeSession(value) {
+  return typeof value === 'string'
+    && value.length >= 16
+    && value.length <= 1024
+    && /^[A-Za-z0-9._~+/=%-]+$/.test(value);
+}
+
+function sessionFromJson(text) {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return { parsed: false };
+  let json;
+  try { json = JSON.parse(trimmed); } catch { return { parsed: false }; }
+  const list = Array.isArray(json) ? json : (Array.isArray(json?.cookies) ? json.cookies : null);
+  if (list) {
+    const hit = list.find((entry) => String(entry?.name ?? entry?.Name ?? '').toLowerCase() === SESSION_COOKIE_NAME);
+    return { parsed: true, found: Boolean(hit), value: hit ? cleanSessionValue(hit.value ?? hit.Value) : '', cookieCount: list.length };
+  }
+  if (json && typeof json === 'object') {
+    const key = Object.keys(json).find((name) => name.toLowerCase() === SESSION_COOKIE_NAME);
+    if (key) return { parsed: true, found: true, value: cleanSessionValue(json[key]) };
+    return { parsed: true, found: false, cookieCount: Object.keys(json).length };
+  }
+  return { parsed: true, found: false };
+}
+
+function extractSessionCookie(text) {
+  const json = sessionFromJson(text);
+  if (json.parsed) return json;
+
+  let cookieCount = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const raw = line.trim();
+    if (!raw) continue;
+    // Netscape cookies.txt: domain, flag, path, secure, expiry, name, value.
+    const tabbed = raw.split('\t').map((cell) => cell.trim());
+    if (tabbed.length >= 7 && tabbed[5].toLowerCase() === SESSION_COOKIE_NAME) {
+      return { found: true, value: cleanSessionValue(tabbed[6]) };
+    }
+    // A row that starts with the name, whatever spacing the table copy used.
+    const named = raw.match(/^ATERNOS_SESSION(?:\s+|\t+)(\S+)/i);
+    if (named) return { found: true, value: cleanSessionValue(named[1]) };
+    // DevTools table (tabs, or runs of spaces when pasted from a terminal).
+    const cells = tabbed.length >= 2 ? tabbed : raw.split(/\s{2,}/).map((cell) => cell.trim());
+    if (cells.length >= 2) {
+      cookieCount += 1;
+      if (cells[0].toLowerCase() === SESSION_COOKIE_NAME) {
+        return { found: true, value: cleanSessionValue(cells[1]) };
+      }
+    }
+    // `Cookie:` header, document.cookie, or a single NAME=value pair.
+    const pairs = [...raw.matchAll(/(?:^|[;,\s"'[{])ATERNOS_SESSION\s*[=:]\s*["']?([^;"'\s}\],]+)/gi)];
+    if (pairs.length) {
+      return { found: true, value: cleanSessionValue(pairs[pairs.length - 1][1]) };
+    }
+  }
+
+  const bare = cleanSessionValue(text);
+  if (looksLikeSession(bare)) return { found: true, value: bare };
+  return { found: false, cookieCount };
+}
+
+function normalizeSession(raw) {
+  const text = String(raw ?? '');
+  if (!text.trim()) {
+    throw new AternosError('INVALID_INPUT', 'Paste your ATERNOS_SESSION cookie, or the whole cookie list, to link the server.');
+  }
+  const result = extractSessionCookie(text);
+  if (!result.found) {
+    const count = Number(result.cookieCount) || 0;
+    throw new AternosError('INVALID_INPUT', count
+      ? `I found ${count} cookie${count === 1 ? '' : 's'} in that paste, but none named ATERNOS_SESSION. It is HttpOnly, so some exports leave it out: open DevTools -> Application -> Cookies -> https://aternos.org and copy the Value beside ATERNOS_SESSION.`
+      : 'No ATERNOS_SESSION cookie was found in that paste. Copy it from DevTools -> Application -> Cookies -> https://aternos.org, or paste the whole Cookie request header.');
+  }
+  if (!looksLikeSession(result.value)) {
+    throw new AternosError('INVALID_INPUT', 'The ATERNOS_SESSION value in that paste looks incomplete (it should be about 100 characters). Copy it again from aternos.org.');
+  }
+  return result.value;
+}
+
 
 function normalizeServerCookie(raw) {
   let text = String(raw || '').trim();
@@ -4596,7 +4684,7 @@ const commands = [
   new SlashCommandBuilder()
     .setName('configure')
     .setDescription('Link your Aternos server using your ATERNOS_SESSION cookie')
-    .addStringOption((o) => o.setName('session').setDescription('The ATERNOS_SESSION cookie value from aternos.org').setRequired(true).setMaxLength(1000)),
+    .addStringOption((o) => o.setName('session').setDescription('ATERNOS_SESSION value, the Cookie header, or a full cookie list').setRequired(true).setMaxLength(6000)),
   new SlashCommandBuilder().setName('switch').setDescription('Switch to another server on your linked Aternos account'),
   new SlashCommandBuilder().setName('start').setDescription('Start your linked Aternos server'),
   new SlashCommandBuilder().setName('stop').setDescription('Stop your linked Aternos server'),

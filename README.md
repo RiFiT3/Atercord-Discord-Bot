@@ -48,9 +48,9 @@ No warranty. If your server gets nuked, your account gets banned, or your world 
 | `/players` | Everyone | Who is online right now |
 | `/settings [code]` | Bot adder | Settings for live chat, player heads, automatic status, and queue confirmation. `code` until setup is verified |
 | `/unlink` | Bot adder / anyone in DMs | Removes the shared server and its stored cookie, or your personal DM link |
-| `/help` | Everyone | Setup notes inside Discord |
+| `/help` | Everyone | Short command guide with GitHub and issue-report links |
 
-Replies are private. In a Discord server, the person who added the bot sets up one shared Aternos server, and everyone there uses it. Use `/switch` or `/configure` (bot adder only) to change it. Links in other Discord servers are separate.
+Replies are private, and the bot removes your previous reply in that channel/DM before sending the next one. In a Discord server, the person who added the bot sets up one shared Aternos server, and everyone there uses it. Use `/switch` or `/configure` (bot adder only) to change it. Links in other Discord servers are separate.
 
 In DMs there is no code and no owner restriction: anyone can link and use their own server with `/configure`, `/start`, `/stop`, `/restart`, `/status`, `/players`, `/switch`, and `/unlink`. When the bot adder configures a Discord server, that session is also saved in their DMs so they can run every command by DMing the bot directly.
 

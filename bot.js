@@ -5436,9 +5436,10 @@ class BotManager {
     if (Date.now() - previous.at > 14.5 * 60_000) return;
 
     let webhookError = null;
-    if (previous.applicationId && previous.token && previous.messageId) {
+    const webhookTarget = previous.original ? '@original' : (previous.messageId || '');
+    if (previous.applicationId && previous.token && webhookTarget) {
       try {
-        await interaction.client.rest.delete(`/webhooks/${previous.applicationId}/${previous.token}/messages/${previous.messageId}`, { auth: false });
+        await interaction.client.rest.delete(`/webhooks/${previous.applicationId}/${previous.token}/messages/${webhookTarget}`, { auth: false });
         return;
       } catch (err) {
         webhookError = err;
@@ -5452,13 +5453,14 @@ class BotManager {
     // channel after its interaction token expired. Ephemeral messages return
     // 10008 here, which is harmless and deliberately ignored. @original
     // only works through the interaction webhook, never through a channel.
-    if (previous.messageId === '@original') return;
+    const fallbackId = previous.messageId && previous.messageId !== '@original' ? previous.messageId : '';
+    if (!fallbackId) return;
     try {
       const channel = interaction.channel
         || (previous.channelId && interaction.client?.channels?.fetch
           ? await interaction.client.channels.fetch(previous.channelId).catch(() => null)
           : null);
-      if (channel?.messages?.delete) await channel.messages.delete(previous.messageId);
+      if (channel?.messages?.delete) await channel.messages.delete(fallbackId);
     } catch (err) {
       if (!webhookError && ![10008, 10015, 50027].includes(err?.code)) {
         console.warn('[bot] could not clear previous reply via channel:', err?.code || err?.message);
@@ -5466,26 +5468,32 @@ class BotManager {
     }
   }
 
-  rememberReply(interaction, message) {
+  rememberReply(interaction, message, { followup = false } = {}) {
     // editReply normally returns a Message, but some discord.js versions
-    // wrap it in an interaction callback response. @original is also valid
-    // for interaction webhook edits/deletes, so it is a safe fallback.
+    // wrap it in an interaction callback response. The initial response must
+    // always be deleted through @original; only follow-ups use a message id.
     const messageId = message?.id
       || message?.message?.id
       || message?.resource?.message?.id
-      || '@original';
+      || (followup ? '' : '@original');
     const applicationId = interaction?.applicationId || interaction?.client?.application?.id;
-    if (!interaction?.token || !applicationId) return;
+    if (!messageId || !interaction?.token || !applicationId) return;
+    const key = this.replyKey(interaction);
+    const previous = this.lastReplies.get(key);
+    // A select menu or button updates the same message. Keep the original
+    // interaction token so the next command can still delete it.
+    if (!followup && previous?.original && interaction.isMessageComponent?.()) return;
     const now = Date.now();
     // Interaction tokens live for 15 minutes; anything older can no longer be
     // removed, so forget it before adding the new reply.
-    for (const [key, previous] of this.lastReplies) {
-      if (now - previous.at > 14.5 * 60_000) this.lastReplies.delete(key);
+    for (const [name, entry] of this.lastReplies) {
+      if (now - entry.at > 14.5 * 60_000) this.lastReplies.delete(name);
     }
-    this.lastReplies.set(this.replyKey(interaction), {
+    this.lastReplies.set(key, {
       applicationId,
       token: interaction.token,
       messageId,
+      original: !followup,
       channelId: interaction.channelId || null,
       at: now,
     });
@@ -5506,14 +5514,19 @@ class BotManager {
       await cleanup;
     }
     let message = null;
+    let followup = false;
     try {
       if (interaction.deferred || interaction.replied) message = await interaction.editReply(payload);
       else message = await interaction.reply({ ...payload, flags: EPHEMERAL, fetchReply: true });
     } catch (err) {
       if (![10062, 40060].includes(err?.code)) {
         console.warn(`[bot] reply failed (${err?.code || err?.message}): ${interaction.commandName || interaction.customId || interaction.type}`);
-        try { message = await interaction.followUp({ ...payload, flags: EPHEMERAL, fetchReply: true }); } catch {}
+        try {
+          message = await interaction.followUp({ ...payload, flags: EPHEMERAL, fetchReply: true });
+          followup = Boolean(message);
+        } catch {}
       }
+      if (message) this.rememberReply(interaction, message, { followup });
       return;
     }
     this.rememberReply(interaction, message);
@@ -6399,6 +6412,42 @@ class BotManager {
     });
   }
 
+  helpEmbed(inDm, botName) {
+    const embed = new EmbedBuilder()
+      .setColor(0x6366f1)
+      .setTitle(`${botName} Help`)
+      .setDescription(inDm
+        ? 'Control your Aternos server right here in DMs.'
+        : 'Control this Discord server\'s shared Aternos server.');
+    if (inDm) {
+      embed.addFields(
+        { name: 'Commands', value: '`/configure` connect your account\n`/start` `/stop` `/restart` control the server\n`/status` `/players` live status and players\n`/switch` `/unlink` change or remove the server' },
+        { name: 'Good to know', value: 'No setup code is needed in DMs. Sessions from servers you set up are saved here too.' },
+        { name: 'Cookie', value: 'Copy `ATERNOS_SESSION` from https://aternos.org/servers/ → DevTools → Application → Cookies.' },
+      );
+    } else {
+      embed.addFields(
+        { name: 'Commands', value: '`/start` `/stop` `/restart` control the server\n`/status` `/players` live status and players\n`/configure` `/switch` `/settings` `/unlink` setup and settings' },
+        { name: 'Who can use it', value: 'Everyone can use the control and info commands. Only the person who added me can set up the server and change its settings.' },
+        { name: 'Cookie', value: 'Copy `ATERNOS_SESSION` from https://aternos.org/servers/ → DevTools → Application → Cookies. The first setup uses the code I sent you in a DM.' },
+      );
+    }
+    return embed.setFooter({ text: 'Found a bug or have an idea? Open an issue on GitHub.' });
+  }
+
+  helpComponents() {
+    return [new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setLabel('GitHub')
+        .setStyle(ButtonStyle.Link)
+        .setURL('https://github.com/RiFiT3/Atercord-Discord-Bot'),
+      new ButtonBuilder()
+        .setLabel('Report an issue')
+        .setStyle(ButtonStyle.Link)
+        .setURL('https://github.com/RiFiT3/Atercord-Discord-Bot/issues'),
+    )];
+  }
+
   async cmdHelp(interaction) {
     let botName = interaction.guild?.members?.me?.displayName
       || interaction.client?.user?.displayName
@@ -6411,21 +6460,10 @@ class BotManager {
       botName = me?.displayName || '';
     }
     botName ||= 'Atercord';
-    const embed = new EmbedBuilder()
-      .setColor(0x6366f1)
-      .setTitle(`${botName} — Help`)
-      .setDescription('Control the Aternos server linked to this Discord server.')
-      .addFields(
-        { name: 'Commands', value: '`/configure` `/switch` `/start` `/stop` `/restart` `/status` `/players` `/settings` `/unlink` `/help`' },
-        { name: 'Who can set it up', value: 'Only the person who added me. If they already saved a session in DMs or another server, I use it here automatically. Otherwise I DM them a 3-character code for `/configure session:<cookie> code:<code>`. Lost code: remove me and add me again.' },
-        { name: 'In DMs', value: 'Anyone can use `/configure`, `/start`, `/stop`, `/restart`, `/status`, `/players`, `/switch`, and `/unlink` in DMs. No code is needed there. If you set up a Discord server, your session is saved in your DMs too.' },
-        { name: '1. Link a server', value: 'Run `/configure` with your `ATERNOS_SESSION` cookie and the setup code I DMed you. If the account owns several servers, use the dropdown to pick one. Everyone in the Discord server can then use `/start`, `/stop`, `/status` and the rest.' },
-        { name: '2. Change servers', value: 'The person who added me can run `/switch` to move the Discord server to another Aternos server without pasting the cookie again. Add `code:<code>` on first use if setup is not verified yet.' },
-        { name: '3. Server settings', value: 'Only the person who added me can run `/settings` to pick a live chat channel, toggle player heads, enable automatic start/restart notices, and turn Aternos queue auto-confirm on or off. Add `code:<code>` on first use if setup is not verified yet.' },
-        { name: 'How to get the cookie', value: 'Log in at https://aternos.org/servers/ → DevTools → Application → Cookies → copy the `ATERNOS_SESSION` value. Pasting the whole cookie list or the `Cookie:` header works too; only `ATERNOS_SESSION` is kept.' },
-      )
-      .setTimestamp();
-    return this.reply(interaction, { embeds: [embed] });
+    return this.reply(interaction, {
+      embeds: [this.helpEmbed(!interaction.guildId, botName)],
+      components: this.helpComponents(),
+    });
   }
 }
 
